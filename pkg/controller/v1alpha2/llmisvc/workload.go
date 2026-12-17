@@ -79,6 +79,11 @@ func (r *LLMISVCReconciler) reconcileWorkload(ctx context.Context, llmSvc *v1alp
 		return fmt.Errorf("failed to reconcile ModelExpress: %w", err)
 	}
 
+	if err := r.reconcileCheckpoint(ctx, llmSvc, config); err != nil {
+		llmSvc.MarkMainWorkloadNotReady("CheckpointNotReady", err.Error())
+		return fmt.Errorf("failed to reconcile checkpoint: %w", err)
+	}
+
 	disaggregatedSetDecision := r.decideDisaggregatedSet(llmSvc, config)
 	r.markDisaggregatedSetDecision(ctx, llmSvc, disaggregatedSetDecision)
 	useDisaggregatedSet := useDisaggregatedSetWorkload(llmSvc, disaggregatedSetDecision)

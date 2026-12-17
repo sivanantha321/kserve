@@ -31,6 +31,8 @@ import (
 	disaggregatedsetv1 "sigs.k8s.io/lws/api/disaggregatedset/v1"
 	lwsapi "sigs.k8s.io/lws/api/leaderworkerset/v1"
 
+	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
+
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -165,6 +167,10 @@ type LLMISVCReconciler struct {
 	// CRD was present when SetupWithManager ran.
 	DisaggregatedSetRoleScalerAvailable bool
 
+	// SnapshotAvailable reports whether the NVIDIA Snapshot PodSnapshot CRD was present
+	// when SetupWithManager ran. Installing Snapshot later requires a controller restart.
+	SnapshotAvailable bool
+
 	// GenerateCertificateKey creates the private key of each workload serving
 	// certificate. Nil means a fresh RSA 4096 key per certificate.
 	GenerateCertificateKey func() (*rsa.PrivateKey, error)
@@ -188,6 +194,7 @@ func (r *LLMISVCReconciler) finalizationRequeueAfter() time.Duration {
 //+kubebuilder:rbac:groups=serving.kserve.io,resources=servingruntimes;clusterservingruntimes,verbs=get;list;watch
 //+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch
+//+kubebuilder:rbac:groups=nvidia.com,resources=podsnapshots,verbs=get;list;watch
 //+kubebuilder:rbac:groups=leaderworkerset.x-k8s.io,resources=leaderworkersets,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=disaggregatedset.x-k8s.io,resources=disaggregatedsets,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=disaggregatedset.x-k8s.io,resources=disaggregatedsetrolescalers,verbs=get;list;watch
@@ -561,6 +568,11 @@ func (r *LLMISVCReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), kedav1alpha1.SchemeGroupVersion.String(), "ScaledObject"); ok && err == nil {
 		b = b.Owns(&kedav1alpha1.ScaledObject{}, builder.WithPredicates(childResourcesPredicate))
+	}
+
+	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), snapshotv1alpha1.GroupVersion.String(), "PodSnapshot"); ok && err == nil {
+		r.SnapshotAvailable = true
+		b = b.Watches(&snapshotv1alpha1.PodSnapshot{}, r.enqueueOnPodSnapshotChange())
 	}
 
 	if ok, err := utils.IsCrdAvailable(mgr.GetConfig(), lwsapi.GroupVersion.String(), "LeaderWorkerSet"); ok && err == nil {

@@ -164,6 +164,15 @@ var (
 	ModelExpressRevisionAnnotationKey      = KServeAPIGroupName + "/exp-modelexpress-revision"
 )
 
+// Checkpoint/restore labels and annotations on Snapshot objects created or used by the LLMInferenceService controller.
+const (
+	// CheckpointCompatibilityHashAnnotationKey on a PodSnapshot or SnapshotJob identifies the engine
+	// configuration it was captured from. A snapshot restores only into workloads with the same hash.
+	CheckpointCompatibilityHashAnnotationKey = KServeAPIGroupName + "/checkpoint-compatibility-hash"
+	// CheckpointRoleLabelKey on a SnapshotJob names the workload role it captures: main or prefill.
+	CheckpointRoleLabelKey = KServeAPIGroupName + "/checkpoint-role"
+)
+
 // ServingRuntime Server Type Annotations
 var (
 	ServerTypeAnnotationKey = KServeAPIGroupName + "/server-type"

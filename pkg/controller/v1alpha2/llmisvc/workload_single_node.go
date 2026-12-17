@@ -238,6 +238,10 @@ func (r *LLMISVCReconciler) expectedSingleNodeMainPodTemplate(ctx context.Contex
 
 	applyWorkloadRevision(&template, config)
 
+	if err := attachCheckpointRestore(&template, config.CheckpointRestores[checkpointRoleMain]); err != nil {
+		return nil, err
+	}
+
 	return &singleNodePodTemplate{Template: template, IdentityLabels: labels}, nil
 }
 
@@ -409,6 +413,10 @@ func (r *LLMISVCReconciler) expectedSingleNodePrefillPodTemplate(ctx context.Con
 	}
 
 	applyWorkloadRevision(&template, config)
+
+	if err := attachCheckpointRestore(&template, config.CheckpointRestores[checkpointRolePrefill]); err != nil {
+		return nil, err
+	}
 
 	return &singleNodePodTemplate{Template: template, IdentityLabels: labels}, nil
 }

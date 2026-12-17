@@ -199,6 +199,10 @@ type Config struct {
 	// when the service does not use ModelExpress.
 	ModelExpress *modelExpressConfig `json:"-"`
 
+	// CheckpointRestores maps a workload role (main, prefill) to the snapshot it
+	// restores from in this reconcile. A role without an entry renders cold.
+	CheckpointRestores map[string]*checkpointRestore `json:"-"`
+
 	// WorkloadRevision is the generated compatibility boundary shared by all
 	// prefill and decode Pod templates. It is populated per reconciliation.
 	WorkloadRevision string `json:"-"`

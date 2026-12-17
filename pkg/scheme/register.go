@@ -17,6 +17,7 @@ limitations under the License.
 package scheme
 
 import (
+	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
 	kedav1alpha1 "github.com/kedacore/keda/v2/apis/keda/v1alpha1"
 	otelv1beta1 "github.com/open-telemetry/opentelemetry-operator/apis/v1beta1"
 	"github.com/pkg/errors"
@@ -101,6 +102,11 @@ func AddKedaAPIs(s *runtime.Scheme) error {
 	return addAll(s, kedav1alpha1.AddToScheme)
 }
 
+// AddSnapshotAPIs registers NVIDIA Snapshot APIs used for checkpoint/restore.
+func AddSnapshotAPIs(s *runtime.Scheme) error {
+	return addAll(s, snapshotv1alpha1.AddToScheme)
+}
+
 // AddOpenTelemetryAPIs registers OpenTelemetry operator APIs.
 func AddOpenTelemetryAPIs(s *runtime.Scheme) error {
 	return addAll(s, otelv1beta1.AddToScheme)
@@ -121,6 +127,7 @@ func AddLLMISVCAPIs(s *runtime.Scheme) error {
 		AddGatewayAPIs,
 		AddLeaderWorkerSetAPIs,
 		AddKedaAPIs,
+		AddSnapshotAPIs,
 	)
 }
 
@@ -133,6 +140,7 @@ func AddAll(s *runtime.Scheme) error {
 		AddKnativeAPIs,
 		AddIstioAPIs,
 		AddKedaAPIs,
+		AddSnapshotAPIs,
 		AddOpenTelemetryAPIs,
 	)
 }
