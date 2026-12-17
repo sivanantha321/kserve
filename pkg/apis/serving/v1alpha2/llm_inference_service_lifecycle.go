@@ -192,6 +192,7 @@ const (
 	CheckpointReasonSnapshotNotFound       = "SnapshotNotFound"
 	CheckpointReasonSnapshotIncompatible   = "SnapshotIncompatible"
 	CheckpointReasonSnapshotAPIUnavailable = "SnapshotAPIUnavailable"
+	CheckpointReasonUnsupportedWorkload    = "UnsupportedWorkload"
 )
 
 var llmInferenceServiceCondSet = apis.NewLivingConditionSet(

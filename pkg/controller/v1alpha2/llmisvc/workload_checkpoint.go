@@ -110,9 +110,19 @@ func (r *LLMISVCReconciler) reconcileCheckpoint(ctx context.Context, llmSvc *v1a
 
 func (r *LLMISVCReconciler) reconcileCheckpointRole(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, config *Config, role checkpointRole) (*checkpointRestore, error) {
 	w := role.workload
-	if w == nil || w.Checkpoint == nil || !w.Checkpoint.Enabled || w.Worker != nil ||
+	if w == nil || w.Checkpoint == nil || !w.Checkpoint.Enabled ||
 		!config.FeatureGates.Checkpoint || utils.GetForceStopRuntime(llmSvc) {
 		role.markUnset()
+		return nil, nil
+	}
+	if w.Worker != nil {
+		role.markNotReady(v1alpha2.CheckpointReasonUnsupportedWorkload,
+			"checkpoint supports single-node workloads only; the multi-node workload starts cold")
+		return nil, nil
+	}
+	if llmSvc.DisaggregatedSetRequested() && config.FeatureGates.DisaggregatedSet && r.DisaggregatedSetAvailable {
+		role.markNotReady(v1alpha2.CheckpointReasonUnsupportedWorkload,
+			"checkpoint does not support the DisaggregatedSet backend; the workload starts cold")
 		return nil, nil
 	}
 	ckpt := w.Checkpoint
@@ -171,6 +181,15 @@ func (r *LLMISVCReconciler) reconcileCheckpointRole(ctx context.Context, llmSvc 
 	(*role.status).PodSnapshotName = name
 	role.markReady()
 	return &checkpointRestore{SnapshotName: name, SourceContainer: sources[0], TargetContainer: target}, nil
+}
+
+// modelExpressForRole returns the ModelExpress setup for a role's pods: none when
+// they restore from a snapshot, since a restored engine never loads weights.
+func modelExpressForRole(config *Config, role string) *modelExpressConfig {
+	if config.CheckpointRestores[role] != nil {
+		return nil
+	}
+	return config.ModelExpress
 }
 
 // checkpointCompatibilityHash identifies the engine configuration a snapshot of

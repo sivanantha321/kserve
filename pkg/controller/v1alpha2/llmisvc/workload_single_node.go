@@ -218,7 +218,7 @@ func (r *LLMISVCReconciler) expectedSingleNodeMainPodTemplate(ctx context.Contex
 		if llmSvc.Spec.KVCacheOffloading != nil {
 			attachKVCacheSecondaryTiers(&template.Spec, llmSvc.Spec.KVCacheOffloading.Secondary, "main", evictorTemplate)
 		}
-		if err := attachModelExpress(llmSvc, &template.Spec, config.ModelExpress); err != nil {
+		if err := attachModelExpress(llmSvc, &template.Spec, modelExpressForRole(config, checkpointRoleMain)); err != nil {
 			return nil, fmt.Errorf("failed to attach ModelExpress: %w", err)
 		}
 	}
@@ -392,7 +392,7 @@ func (r *LLMISVCReconciler) expectedSingleNodePrefillPodTemplate(ctx context.Con
 		if llmSvc.Spec.Prefill != nil && llmSvc.Spec.Prefill.KVCacheOffloading != nil {
 			attachKVCacheSecondaryTiers(&template.Spec, llmSvc.Spec.Prefill.KVCacheOffloading.Secondary, "main", evictorTemplate)
 		}
-		if err := attachModelExpress(llmSvc, &template.Spec, config.ModelExpress); err != nil {
+		if err := attachModelExpress(llmSvc, &template.Spec, modelExpressForRole(config, checkpointRolePrefill)); err != nil {
 			return nil, fmt.Errorf("failed to attach ModelExpress: %w", err)
 		}
 	}
