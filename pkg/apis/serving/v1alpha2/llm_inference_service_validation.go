@@ -99,6 +99,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateLoRAModelRoutingStrategyAnnotation(llmSvc),
 		l.validateRouteRuleNamingAnnotation(llmSvc),
 		l.validateDisaggregatedSetAnnotation(llmSvc),
+		l.validateCheckpoint(llmSvc),
 		l.validateImmutable(prev, llmSvc),
 		confidentialErrs,
 	)
@@ -1019,4 +1020,48 @@ func ValidateRouteRuleNamingAnnotation(annotations map[string]string, path *fiel
 		raw,
 		[]string{constants.RouteRuleNamingPreset, constants.RouteRuleNamingUnique},
 	)}
+}
+
+// validateCheckpoint enforces the cross-field rules of spec.checkpoint and spec.prefill.checkpoint.
+func (l *LLMInferenceServiceValidator) validateCheckpoint(llmSvc *LLMInferenceService) field.ErrorList {
+	allErrs := ValidateWorkloadCheckpoint(field.NewPath("spec"), &llmSvc.Spec.WorkloadSpec)
+	if llmSvc.Spec.Prefill != nil {
+		allErrs = append(allErrs, ValidateWorkloadCheckpoint(field.NewPath("spec", "prefill"), llmSvc.Spec.Prefill)...)
+	}
+	return allErrs
+}
+
+// ValidateWorkloadCheckpoint validates the checkpoint block of one workload.
+func ValidateWorkloadCheckpoint(basePath *field.Path, workload *WorkloadSpec) field.ErrorList {
+	ckpt := workload.Checkpoint
+	if ckpt == nil || !ckpt.Enabled {
+		return nil
+	}
+	path := basePath.Child("checkpoint")
+	var allErrs field.ErrorList
+
+	if workload.Worker != nil {
+		allErrs = append(allErrs, field.Forbidden(path,
+			"checkpoint is supported on single-node workloads only; remove worker or disable checkpoint"))
+	}
+	if ckpt.SnapshotRef != nil {
+		if ckpt.CaptureTimeout != nil {
+			allErrs = append(allErrs, field.Forbidden(path.Child("captureTimeout"), "not allowed with snapshotRef"))
+		}
+		if ckpt.CheckpointRetryLimit != nil {
+			allErrs = append(allErrs, field.Forbidden(path.Child("checkpointRetryLimit"), "not allowed with snapshotRef"))
+		}
+	} else if ckpt.CaptureTimeout != nil && ckpt.CaptureTimeout.Duration <= 0 {
+		allErrs = append(allErrs, field.Invalid(path.Child("captureTimeout"), ckpt.CaptureTimeout.Duration.String(),
+			"must be positive"))
+	}
+	if ckpt.TargetContainerName != "" && workload.Template != nil {
+		found := slices.ContainsFunc(workload.Template.Containers, func(c corev1.Container) bool {
+			return c.Name == ckpt.TargetContainerName
+		})
+		if !found {
+			allErrs = append(allErrs, field.NotFound(path.Child("targetContainerName"), ckpt.TargetContainerName))
+		}
+	}
+	return allErrs
 }

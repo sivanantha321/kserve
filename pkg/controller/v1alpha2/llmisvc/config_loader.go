@@ -107,6 +107,11 @@ type FeatureGates struct {
 	// presets from an earlier release (see LLM_INFERENCE_SERVICE_CONFIG_PREFIX) do not
 	// carry the default and keep their workloads unless they set the annotation.
 	DisaggregatedSet bool `json:"disaggregatedSet,omitempty"`
+
+	// Checkpoint enables spec.checkpoint: experimental checkpoint/restore of
+	// single-node engine workloads through NVIDIA Snapshot. With the gate off, the
+	// controller ignores spec.checkpoint and renders every workload cold.
+	Checkpoint bool `json:"checkpoint,omitempty"`
 }
 
 // LLMISVCConfig holds LLMInferenceService controller settings read from the "llmisvc"

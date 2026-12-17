@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kserve/kserve/pkg/constants"
 
@@ -1345,6 +1346,107 @@ func TestValidateModelExpress(t *testing.T) {
 			for i, e := range errs {
 				assert.Equal(t, tt.wantFields[i], e.Field)
 			}
+		})
+	}
+}
+
+func TestValidateCheckpoint(t *testing.T) {
+	validator := &LLMInferenceServiceValidator{}
+	snapshotRef := &corev1.LocalObjectReference{Name: "snap"}
+
+	tests := []struct {
+		name      string
+		svc       LLMInferenceServiceSpec
+		wantField []string
+	}{
+		{
+			name: "no checkpoint",
+			svc:  LLMInferenceServiceSpec{},
+		},
+		{
+			name: "disabled checkpoint is ignored",
+			svc: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{
+				Worker:     &corev1.PodSpec{},
+				Checkpoint: &CheckpointSpec{Enabled: false},
+			}},
+		},
+		{
+			name: "automatic capture on a single-node workload",
+			svc: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{
+				Checkpoint: &CheckpointSpec{
+					Enabled:              true,
+					StartupPolicy:        CheckpointStartupPolicyWaitForCheckpoint,
+					CaptureTimeout:       &metav1.Duration{Duration: 20 * time.Minute},
+					CheckpointRetryLimit: ptr.To[int32](3),
+				},
+			}},
+		},
+		{
+			name: "restore from a snapshot reference",
+			svc: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{
+				Checkpoint: &CheckpointSpec{Enabled: true, SnapshotRef: snapshotRef},
+			}},
+		},
+		{
+			name: "multi-node workload is rejected",
+			svc: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{
+				Worker:     &corev1.PodSpec{},
+				Checkpoint: &CheckpointSpec{Enabled: true},
+			}},
+			wantField: []string{"spec.checkpoint"},
+		},
+		{
+			name: "multi-node prefill workload is rejected",
+			svc: LLMInferenceServiceSpec{Prefill: &WorkloadSpec{
+				Worker:     &corev1.PodSpec{},
+				Checkpoint: &CheckpointSpec{Enabled: true},
+			}},
+			wantField: []string{"spec.prefill.checkpoint"},
+		},
+		{
+			name: "snapshot reference with capture settings is rejected",
+			svc: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{
+				Checkpoint: &CheckpointSpec{
+					Enabled:              true,
+					SnapshotRef:          snapshotRef,
+					CaptureTimeout:       &metav1.Duration{Duration: time.Minute},
+					CheckpointRetryLimit: ptr.To[int32](1),
+				},
+			}},
+			wantField: []string{"spec.checkpoint.captureTimeout", "spec.checkpoint.checkpointRetryLimit"},
+		},
+		{
+			name: "non-positive capture timeout is rejected",
+			svc: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{
+				Checkpoint: &CheckpointSpec{Enabled: true, CaptureTimeout: &metav1.Duration{}},
+			}},
+			wantField: []string{"spec.checkpoint.captureTimeout"},
+		},
+		{
+			name: "target container missing from the template is rejected",
+			svc: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{
+				Template:   &corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}},
+				Checkpoint: &CheckpointSpec{Enabled: true, TargetContainerName: "engine"},
+			}},
+			wantField: []string{"spec.checkpoint.targetContainerName"},
+		},
+		{
+			name: "target container present in the template",
+			svc: LLMInferenceServiceSpec{WorkloadSpec: WorkloadSpec{
+				Template:   &corev1.PodSpec{Containers: []corev1.Container{{Name: "engine"}}},
+				Checkpoint: &CheckpointSpec{Enabled: true, TargetContainerName: "engine"},
+			}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := validator.validateCheckpoint(&LLMInferenceService{Spec: tt.svc})
+			fields := make([]string, 0, len(errs))
+			for _, err := range errs {
+				fields = append(fields, err.Field)
+			}
+			assert.ElementsMatch(t, tt.wantField, fields)
 		})
 	}
 }

@@ -25777,6 +25777,39 @@ spec:
                     type: object
                     x-kubernetes-map-type: atomic
                   type: array
+                checkpoint:
+                  properties:
+                    captureTimeout:
+                      type: string
+                    checkpointRetryLimit:
+                      format: int32
+                      maximum: 10
+                      minimum: 0
+                      type: integer
+                    deletionPolicy:
+                      enum:
+                        - Delete
+                        - Retain
+                      type: string
+                    enabled:
+                      type: boolean
+                    snapshotRef:
+                      properties:
+                        name:
+                          default: ""
+                          type: string
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    startupPolicy:
+                      enum:
+                        - Immediate
+                        - WaitForCheckpoint
+                      type: string
+                    targetContainerName:
+                      type: string
+                  required:
+                    - enabled
+                  type: object
                 kvCacheOffloading:
                   properties:
                     cpu:
@@ -25983,6 +26016,39 @@ spec:
                     annotations:
                       additionalProperties:
                         type: string
+                      type: object
+                    checkpoint:
+                      properties:
+                        captureTimeout:
+                          type: string
+                        checkpointRetryLimit:
+                          format: int32
+                          maximum: 10
+                          minimum: 0
+                          type: integer
+                        deletionPolicy:
+                          enum:
+                            - Delete
+                            - Retain
+                          type: string
+                        enabled:
+                          type: boolean
+                        snapshotRef:
+                          properties:
+                            name:
+                              default: ""
+                              type: string
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        startupPolicy:
+                          enum:
+                            - Immediate
+                            - WaitForCheckpoint
+                          type: string
+                        targetContainerName:
+                          type: string
+                      required:
+                        - enabled
                       type: object
                     kvCacheOffloading:
                       properties:

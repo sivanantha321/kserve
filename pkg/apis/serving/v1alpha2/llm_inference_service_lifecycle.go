@@ -175,6 +175,25 @@ const (
 	ModelExpressReady apis.ConditionType = "ModelExpressReady"
 )
 
+const (
+	// CheckpointReady is True when the main workload restores from a Ready,
+	// compatible snapshot. It gates WorkloadsReady only with the
+	// WaitForCheckpoint startup policy; otherwise it is informational.
+	// Only present when spec.checkpoint.enabled is true.
+	CheckpointReady apis.ConditionType = "CheckpointReady"
+	// PrefillCheckpointReady is CheckpointReady for the prefill workload.
+	PrefillCheckpointReady apis.ConditionType = "PrefillCheckpointReady"
+)
+
+// Reasons for CheckpointReady and PrefillCheckpointReady.
+const (
+	CheckpointReasonCaptureInProgress      = "CaptureInProgress"
+	CheckpointReasonCaptureFailed          = "CaptureFailed"
+	CheckpointReasonSnapshotNotFound       = "SnapshotNotFound"
+	CheckpointReasonSnapshotIncompatible   = "SnapshotIncompatible"
+	CheckpointReasonSnapshotAPIUnavailable = "SnapshotAPIUnavailable"
+)
+
 var llmInferenceServiceCondSet = apis.NewLivingConditionSet(
 	PresetsCombined,
 	WorkloadReady,
@@ -247,6 +266,30 @@ func (in *LLMInferenceService) MarkModelExpressNotReady(reason, messageFormat st
 
 func (in *LLMInferenceService) MarkModelExpressUnset() {
 	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(ModelExpressReady)
+}
+
+func (in *LLMInferenceService) MarkCheckpointReady() {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkTrue(CheckpointReady)
+}
+
+func (in *LLMInferenceService) MarkCheckpointNotReady(reason, messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(CheckpointReady, reason, messageFormat, messageA...)
+}
+
+func (in *LLMInferenceService) MarkCheckpointUnset() {
+	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(CheckpointReady)
+}
+
+func (in *LLMInferenceService) MarkPrefillCheckpointReady() {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkTrue(PrefillCheckpointReady)
+}
+
+func (in *LLMInferenceService) MarkPrefillCheckpointNotReady(reason, messageFormat string, messageA ...interface{}) {
+	in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(PrefillCheckpointReady, reason, messageFormat, messageA...)
+}
+
+func (in *LLMInferenceService) MarkPrefillCheckpointUnset() {
+	_ = in.GetConditionSet().Manage(in.GetStatus()).ClearCondition(PrefillCheckpointReady)
 }
 
 func (in *LLMInferenceService) MarkScalingReady() {
