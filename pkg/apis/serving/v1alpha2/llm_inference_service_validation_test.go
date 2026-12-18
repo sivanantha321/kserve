@@ -1446,7 +1446,7 @@ func TestValidateCheckpoint(t *testing.T) {
 			for _, err := range errs {
 				fields = append(fields, err.Field)
 			}
-			assert.ElementsMatch(t, tt.wantField, fields)
+			require.ElementsMatch(t, tt.wantField, fields)
 		})
 	}
 }

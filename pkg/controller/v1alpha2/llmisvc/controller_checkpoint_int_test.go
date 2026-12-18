@@ -96,8 +96,8 @@ func expectCheckpointCondition(ctx context.Context, llmSvc *v1alpha2.LLMInferenc
 		g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
 		cond := current.Status.GetCondition(v1alpha2.CheckpointReady)
 		g.Expect(cond).ToNot(BeNil())
-		g.Expect(cond.Status).To(Equal(status))
-		g.Expect(cond.Reason).To(Equal(reason))
+		g.Expect(cond.Status).To(BeComparableTo(status))
+		g.Expect(cond.Reason).To(BeComparableTo(reason))
 	}).WithContext(ctx).Should(Succeed())
 	return current
 }
@@ -155,7 +155,7 @@ var _ = Describe("LLMInferenceService Controller - Checkpoint", Ordered, func() 
 			map[string]string{constants.CheckpointCompatibilityHashAnnotationKey: hash}, true)
 
 		ready := expectCheckpointCondition(ctx, llmSvc, corev1.ConditionTrue, "")
-		Expect(ready.Status.Checkpoints.Main.PodSnapshotName).To(Equal("qwen-snapshot"))
+		Expect(ready.Status.Checkpoints.Main.PodSnapshotName).To(BeComparableTo("qwen-snapshot"))
 		expectRestoreTemplate(ctx, svcName, testNs.Name, "qwen-snapshot")
 	})
 

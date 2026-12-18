@@ -21,7 +21,6 @@ import (
 
 	"github.com/ai-dynamo/snapshot/api/podcontract"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,14 +48,14 @@ func TestCheckpointCompatibilityHash(t *testing.T) {
 
 	again, err := checkpointCompatibilityHash(model, checkpointRoleMain, base.DeepCopy(), "main")
 	require.NoError(t, err)
-	assert.Equal(t, baseHash, again, "hash must be stable")
+	require.Equal(t, baseHash, again, "hash must be stable")
 
 	replicas := base.DeepCopy()
 	replicas.Replicas = ptr.To[int32](5)
 	replicas.Checkpoint = &v1alpha2.CheckpointSpec{Enabled: true, StartupPolicy: v1alpha2.CheckpointStartupPolicyWaitForCheckpoint}
 	h, err := checkpointCompatibilityHash(model, checkpointRoleMain, replicas, "main")
 	require.NoError(t, err)
-	assert.Equal(t, baseHash, h, "replicas and checkpoint settings must not change the hash")
+	require.Equal(t, baseHash, h, "replicas and checkpoint settings must not change the hash")
 
 	image := base.DeepCopy()
 	image.Template.Containers[0].Image = "vllm:2"
@@ -75,7 +74,7 @@ func TestCheckpointCompatibilityHash(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, err := hash()
 			require.NoError(t, err)
-			assert.NotEqual(t, baseHash, h)
+			require.NotEqual(t, baseHash, h)
 		})
 	}
 }
@@ -92,7 +91,7 @@ func TestAttachCheckpointRestore(t *testing.T) {
 	t.Run("nil restore leaves the template unchanged", func(t *testing.T) {
 		template := newTemplate()
 		require.NoError(t, attachCheckpointRestore(template, nil))
-		assert.Equal(t, newTemplate(), template)
+		require.Equal(t, newTemplate(), template)
 	})
 
 	t.Run("shapes a valid restore pod over the preset's RuntimeDefault profile", func(t *testing.T) {
@@ -102,15 +101,15 @@ func TestAttachCheckpointRestore(t *testing.T) {
 		require.NoError(t, attachCheckpointRestore(template, restore), "must be idempotent")
 
 		pod := &corev1.Pod{ObjectMeta: template.ObjectMeta, Spec: template.Spec}
-		assert.NoError(t, podcontract.Validate(pod, podcontract.Request{SnapshotName: "snap", SourceContainer: "main"}))
-		assert.Equal(t, corev1.SeccompProfileTypeLocalhost, template.Spec.Containers[0].SecurityContext.SeccompProfile.Type)
+		require.NoError(t, podcontract.Validate(pod, podcontract.Request{SnapshotName: "snap", SourceContainer: "main"}))
+		require.Equal(t, corev1.SeccompProfileTypeLocalhost, template.Spec.Containers[0].SecurityContext.SeccompProfile.Type)
 	})
 
 	t.Run("maps the captured container onto a differently named target", func(t *testing.T) {
 		template := newTemplate()
 		template.Spec.Containers[0].Name = "engine"
 		require.NoError(t, attachCheckpointRestore(template, &checkpointRestore{SnapshotName: "snap", SourceContainer: "main", TargetContainer: "engine"}))
-		assert.Equal(t, "main=engine", template.Annotations[podcontract.RestoreContainerMapAnnotation])
+		require.Equal(t, "main=engine", template.Annotations[podcontract.RestoreContainerMapAnnotation])
 	})
 
 	t.Run("refuses to override a user's Localhost profile", func(t *testing.T) {
@@ -118,16 +117,16 @@ func TestAttachCheckpointRestore(t *testing.T) {
 		template.Spec.Containers[0].SecurityContext.SeccompProfile = &corev1.SeccompProfile{
 			Type: corev1.SeccompProfileTypeLocalhost, LocalhostProfile: ptr.To("profiles/custom.json"),
 		}
-		assert.Error(t, attachCheckpointRestore(template, &checkpointRestore{SnapshotName: "snap", SourceContainer: "main", TargetContainer: "main"}))
+		require.Error(t, attachCheckpointRestore(template, &checkpointRestore{SnapshotName: "snap", SourceContainer: "main", TargetContainer: "main"}))
 	})
 }
 
 func TestModelExpressForRole(t *testing.T) {
 	mx := &modelExpressConfig{}
 	config := &Config{ModelExpress: mx, CheckpointRestores: map[string]*checkpointRestore{checkpointRoleMain: {SnapshotName: "snap"}}}
-	assert.Nil(t, modelExpressForRole(config, checkpointRoleMain), "restored pods never load weights")
-	assert.Same(t, mx, modelExpressForRole(config, checkpointRolePrefill), "cold pods keep ModelExpress")
-	assert.Same(t, mx, modelExpressForRole(&Config{ModelExpress: mx}, checkpointRoleMain))
+	require.Nil(t, modelExpressForRole(config, checkpointRoleMain), "restored pods never load weights")
+	require.Same(t, mx, modelExpressForRole(config, checkpointRolePrefill), "cold pods keep ModelExpress")
+	require.Same(t, mx, modelExpressForRole(&Config{ModelExpress: mx}, checkpointRoleMain))
 }
 
 func TestReconcileCheckpoint(t *testing.T) {
@@ -199,16 +198,16 @@ func TestReconcileCheckpoint(t *testing.T) {
 
 			require.NoError(t, r.reconcileCheckpoint(t.Context(), llmSvc, config))
 
-			assert.Empty(t, config.CheckpointRestores, "an unusable checkpoint must render cold")
+			require.Empty(t, config.CheckpointRestores, "an unusable checkpoint must render cold")
 			cond := llmSvc.Status.GetCondition(v1alpha2.CheckpointReady)
 			if !tt.wantCondition {
-				assert.Nil(t, cond)
-				assert.Nil(t, llmSvc.Status.Checkpoints)
+				require.Nil(t, cond)
+				require.Nil(t, llmSvc.Status.Checkpoints)
 				return
 			}
 			require.NotNil(t, cond)
-			assert.Equal(t, corev1.ConditionFalse, cond.Status)
-			assert.Equal(t, tt.wantReason, cond.Reason)
+			require.Equal(t, corev1.ConditionFalse, cond.Status)
+			require.Equal(t, tt.wantReason, cond.Reason)
 		})
 	}
 }
