@@ -180,7 +180,7 @@ spec:
 | `deletionPolicy` | `Delete` | `Delete` removes the KServe-created `SnapshotJob` and `PodSnapshot` with the service. `Retain` keeps the `PodSnapshot`. Whether its data is kept depends on the store's `reclaimPolicy` (see [Where snapshots are stored](#where-snapshots-are-stored)). A `snapshotRef` snapshot is never deleted. |
 | `targetContainerName` | `main` | The container to checkpoint and restore. |
 | `captureTimeout` | unset | Deadline for the capture pod (`SnapshotJob` `activeDeadlineSeconds`). |
-| `checkpointRetryLimit` | Snapshot's default | Extra attempts, 0 to 10, the Snapshot agent makes to checkpoint the running capture pod (`SnapshotJob` `podSnapshotTemplate.checkpointRetryLimit`). `0` means one attempt. |
+| `checkpointRetryLimit` | Snapshot's default | Extra attempts, 0 to 10, the Snapshot agent makes to checkpoint the running capture pod (`SnapshotJob` `podSnapshotTemplate.checkpointRetryLimit`). `0` means one attempt. Ignored until a Snapshot release after v0.3.2 supports per-checkpoint retry limits. |
 
 The admission webhook rejects `checkpoint` when the feature gate is off, together with `spec.worker`
 or the DisaggregatedSet path, and `snapshotRef` combined with `captureTimeout` or `checkpointRetryLimit`.

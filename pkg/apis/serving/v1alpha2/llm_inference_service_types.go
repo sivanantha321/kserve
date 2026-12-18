@@ -284,6 +284,8 @@ type CheckpointSpec struct {
 	// CheckpointRetryLimit is how many extra attempts the Snapshot agent makes to
 	// checkpoint the running capture pod; 0 means a single attempt. Unset uses the
 	// agent's cluster-wide default. Not allowed with snapshotRef.
+	// Takes effect only with an NVIDIA Snapshot release that supports
+	// per-checkpoint retry limits (after v0.3.2); earlier releases ignore it.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=10
