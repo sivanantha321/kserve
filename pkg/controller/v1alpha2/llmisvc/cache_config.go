@@ -17,6 +17,7 @@ limitations under the License.
 package llmisvc
 
 import (
+	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -55,6 +56,8 @@ func NewCacheOptions() cache.Options {
 			&appsv1.Deployment{}:                     {Label: selector},
 			&corev1.Pod{}:                            {Label: selector},
 			&autoscalingv2.HorizontalPodAutoscaler{}: {Label: selector},
+			// PodSnapshots stay unfiltered: a snapshotRef may name one KServe did not create.
+			&snapshotv1alpha1.SnapshotJob{}: {Label: selector},
 		},
 	}
 }
@@ -91,6 +94,8 @@ func NewClientOptions(cfg *rest.Config) (client.Options, error) {
 		{disaggregatedsetv1.GroupVersion.String(), "DisaggregatedSet", &disaggregatedsetv1.DisaggregatedSet{}},
 		{disaggregatedsetv1.GroupVersion.String(), "DisaggregatedSetRoleScaler", &disaggregatedsetv1.DisaggregatedSetRoleScaler{}},
 		{resourcev1.SchemeGroupVersion.String(), "ResourceClaimTemplate", &resourcev1.ResourceClaimTemplate{}},
+		{snapshotv1alpha1.GroupVersion.String(), "PodSnapshot", &snapshotv1alpha1.PodSnapshot{}},
+		{snapshotv1alpha1.GroupVersion.String(), "SnapshotJob", &snapshotv1alpha1.SnapshotJob{}},
 	}
 	for _, optional := range optionalKinds {
 		found, err := utils.IsCrdAvailable(cfg, optional.groupVersion, optional.kind)

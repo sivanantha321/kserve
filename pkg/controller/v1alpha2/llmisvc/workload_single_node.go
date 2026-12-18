@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -119,6 +120,12 @@ func (r *LLMISVCReconciler) expectedSingleNodeMainDeployment(ctx context.Context
 		},
 	}
 
+	if llmSvc.MainCheckpointHoldsWorkload() {
+		d.Spec.Replicas = ptr.To(int32(0))
+	} else if d.Spec.Replicas == nil && llmSvc.Spec.Scaling == nil && waitsForCheckpoint(llmSvc.Spec.Checkpoint) {
+		// A released hold must not be preserved as the current replica count.
+		d.Spec.Replicas = ptr.To(int32(1))
+	}
 	applyDeploymentRolloutStrategy(d, &llmSvc.Spec.WorkloadSpec)
 	propagateDeploymentObjectMetadata(llmSvc, d)
 
@@ -302,6 +309,11 @@ func (r *LLMISVCReconciler) expectedPrefillMainDeployment(ctx context.Context, l
 
 	if llmSvc.Spec.Prefill != nil {
 		d.Spec.Replicas = llmSvc.Spec.Prefill.Replicas
+		if llmSvc.PrefillCheckpointHoldsWorkload() {
+			d.Spec.Replicas = ptr.To(int32(0))
+		} else if d.Spec.Replicas == nil && llmSvc.Spec.Prefill.Scaling == nil && waitsForCheckpoint(llmSvc.Spec.Prefill.Checkpoint) {
+			d.Spec.Replicas = ptr.To(int32(1))
+		}
 		d.Spec.Selector = &metav1.LabelSelector{
 			MatchLabels: deploymentSelectorLabels(pod.IdentityLabels, llmSvc.Spec.Prefill.Labels),
 		}

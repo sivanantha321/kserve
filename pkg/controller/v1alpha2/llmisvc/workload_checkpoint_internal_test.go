@@ -18,6 +18,7 @@ package llmisvc
 
 import (
 	"testing"
+	"time"
 
 	"github.com/ai-dynamo/snapshot/api/podcontract"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
@@ -208,6 +209,117 @@ func TestReconcileCheckpoint(t *testing.T) {
 			require.NotNil(t, cond)
 			require.Equal(t, corev1.ConditionFalse, cond.Status)
 			require.Equal(t, tt.wantReason, cond.Reason)
+		})
+	}
+}
+
+func TestExpectedSnapshotJob(t *testing.T) {
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns", UID: "uid-1"},
+	}
+	ckpt := &v1alpha2.CheckpointSpec{Enabled: true, CaptureTimeout: &metav1.Duration{Duration: 20 * time.Minute}, CheckpointRetryLimit: ptr.To(int32(3))}
+	template := corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: map[string]string{
+				constants.KubernetesPartOfLabelKey: constants.LLMInferenceServicePartOfValue,
+				constants.KServeComponentLabelKey:  constants.KServeComponentWorkload,
+				constants.LLMDRoleLabelKey:         constants.LLMDRoleDecode,
+			},
+			Annotations: map[string]string{"a": "b"},
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "vllm"}}},
+	}
+
+	got := expectedSnapshotJob(llmSvc, checkpointRoleMain, "0123456789abcdef", "main", ckpt, template)
+
+	labels := map[string]string{
+		constants.KubernetesPartOfLabelKey:  constants.LLMInferenceServicePartOfValue,
+		constants.KubernetesAppNameLabelKey: "svc",
+		constants.CheckpointRoleLabelKey:    checkpointRoleMain,
+	}
+	want := &snapshotv1alpha1.SnapshotJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "svc-main-ckpt-0123456789",
+			Namespace:       "ns",
+			Labels:          labels,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(llmSvc, v1alpha2.LLMInferenceServiceGVK)},
+		},
+		Spec: snapshotv1alpha1.SnapshotJobSpec{
+			PodTemplate: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{"a": "b"}},
+				Spec: corev1.PodSpec{
+					Containers:    []corev1.Container{{Name: "main", Image: "vllm"}},
+					RestartPolicy: corev1.RestartPolicyNever,
+				},
+			},
+			ActiveDeadlineSeconds: ptr.To(int64(1200)),
+			PodSnapshotTemplate: snapshotv1alpha1.PodSnapshotTemplate{
+				Metadata: &snapshotv1alpha1.PodSnapshotTemplateMetadata{
+					Labels:      labels,
+					Annotations: map[string]string{constants.CheckpointCompatibilityHashAnnotationKey: "0123456789abcdef"},
+				},
+				TargetContainers: []string{"main"},
+			},
+		},
+	}
+	require.Equal(t, want, got)
+}
+
+func TestSnapshotJobProgress(t *testing.T) {
+	cond := func(typ, reason, msg string) metav1.Condition {
+		return metav1.Condition{Type: typ, Status: metav1.ConditionTrue, Reason: reason, Message: msg}
+	}
+	tests := []struct {
+		name       string
+		conditions []metav1.Condition
+		wantReason string
+		wantDone   bool
+	}{
+		{name: "new job is in progress", wantReason: v1alpha2.CheckpointReasonCaptureInProgress},
+		{
+			name:       "running job is in progress",
+			conditions: []metav1.Condition{cond(snapshotv1alpha1.SnapshotJobConditionRunning, snapshotv1alpha1.ReasonPodReady, "")},
+			wantReason: v1alpha2.CheckpointReasonCaptureInProgress,
+		},
+		{
+			name:       "failed job is a capture failure",
+			conditions: []metav1.Condition{cond(snapshotv1alpha1.SnapshotJobConditionFailed, snapshotv1alpha1.ReasonDeadlineExceeded, "too slow")},
+			wantReason: v1alpha2.CheckpointReasonCaptureFailed,
+		},
+		{
+			name:       "completed job is done",
+			conditions: []metav1.Condition{cond(snapshotv1alpha1.SnapshotJobConditionCompleted, snapshotv1alpha1.ReasonJobCompleted, "")},
+			wantDone:   true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &snapshotv1alpha1.SnapshotJob{ObjectMeta: metav1.ObjectMeta{Name: "job"}, Status: snapshotv1alpha1.SnapshotJobStatus{Conditions: tt.conditions}}
+			reason, _, done := snapshotJobProgress(job)
+			require.Equal(t, tt.wantReason, reason)
+			require.Equal(t, tt.wantDone, done)
+		})
+	}
+}
+
+func TestCheckpointHoldsWorkload(t *testing.T) {
+	wait := &v1alpha2.CheckpointSpec{Enabled: true, StartupPolicy: v1alpha2.CheckpointStartupPolicyWaitForCheckpoint}
+	tests := []struct {
+		name   string
+		ckpt   *v1alpha2.CheckpointSpec
+		reason string
+		want   bool
+	}{
+		{name: "capture in progress holds", ckpt: wait, reason: v1alpha2.CheckpointReasonCaptureInProgress, want: true},
+		{name: "missing snapshot holds", ckpt: wait, reason: v1alpha2.CheckpointReasonSnapshotNotFound, want: true},
+		{name: "failed capture starts cold", ckpt: wait, reason: v1alpha2.CheckpointReasonCaptureFailed},
+		{name: "immediate never holds", ckpt: &v1alpha2.CheckpointSpec{Enabled: true}, reason: v1alpha2.CheckpointReasonCaptureInProgress},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &v1alpha2.LLMInferenceService{Spec: v1alpha2.LLMInferenceServiceSpec{WorkloadSpec: v1alpha2.WorkloadSpec{Checkpoint: tt.ckpt}}}
+			svc.MarkCheckpointNotReady(tt.reason, "")
+			require.Equal(t, tt.want, svc.MainCheckpointHoldsWorkload())
 		})
 	}
 }

@@ -61,13 +61,20 @@ type workloadScalingParams struct {
 }
 
 func mainWorkloadScalingParams(s *v1alpha2.LLMInferenceService, useDisaggregatedSet bool) workloadScalingParams {
-	return workloadScalingParams{name: "main", scaling: s.Spec.Scaling, scaleTargetRef: mainScaleTargetRef(s, useDisaggregatedSet), hpaName: mainHPAName(s), scaledObjectName: mainScaledObjectName(s), markReady: s.MarkScalingReady, markNotReady: s.MarkScalingNotReady, markUnset: s.MarkScalingUnset}
+	sc := s.Spec.Scaling
+	if s.MainCheckpointHoldsWorkload() {
+		sc = nil
+	}
+	return workloadScalingParams{name: "main", scaling: sc, scaleTargetRef: mainScaleTargetRef(s, useDisaggregatedSet), hpaName: mainHPAName(s), scaledObjectName: mainScaledObjectName(s), markReady: s.MarkScalingReady, markNotReady: s.MarkScalingNotReady, markUnset: s.MarkScalingUnset}
 }
 
 func prefillWorkloadScalingParams(s *v1alpha2.LLMInferenceService, useDisaggregatedSet bool) workloadScalingParams {
 	var sc *v1alpha2.ScalingSpec
 	if s.Spec.Prefill != nil {
 		sc = s.Spec.Prefill.Scaling
+	}
+	if s.PrefillCheckpointHoldsWorkload() {
+		sc = nil
 	}
 	return workloadScalingParams{name: "prefill", scaling: sc, scaleTargetRef: prefillScaleTargetRef(s, useDisaggregatedSet), hpaName: prefillHPAName(s), scaledObjectName: prefillScaledObjectName(s), markReady: s.MarkPrefillScalingReady, markNotReady: s.MarkPrefillScalingNotReady, markUnset: s.MarkPrefillScalingUnset}
 }

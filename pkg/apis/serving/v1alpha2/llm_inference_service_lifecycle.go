@@ -348,6 +348,15 @@ func (in *LLMInferenceService) DetermineWorkloadReadiness() {
 		in.GetStatus().GetCondition(PVCEvictorReady),
 	}
 
+	if in.MainCheckpointHoldsWorkload() || in.PrefillCheckpointHoldsWorkload() {
+		cond := in.GetStatus().GetCondition(CheckpointReady)
+		if !in.MainCheckpointHoldsWorkload() {
+			cond = in.GetStatus().GetCondition(PrefillCheckpointReady)
+		}
+		in.GetConditionSet().Manage(in.GetStatus()).MarkFalse(WorkloadReady, cond.Reason, cond.Message)
+		return
+	}
+
 	for _, cond := range subConditions {
 		if cond == nil {
 			continue
@@ -505,4 +514,29 @@ func (in *LLMInferenceService) DetermineRouterReadiness() {
 	}
 
 	in.GetConditionSet().Manage(in.GetStatus()).MarkTrue(RouterReady)
+}
+
+// MainCheckpointHoldsWorkload reports whether the main workload waits at zero replicas
+// for its snapshot. A failed capture releases the hold so the workload starts cold.
+func (in *LLMInferenceService) MainCheckpointHoldsWorkload() bool {
+	return checkpointHoldsWorkload(in.Spec.Checkpoint, in.GetStatus().GetCondition(CheckpointReady))
+}
+
+// PrefillCheckpointHoldsWorkload is MainCheckpointHoldsWorkload for the prefill workload.
+func (in *LLMInferenceService) PrefillCheckpointHoldsWorkload() bool {
+	if in.Spec.Prefill == nil {
+		return false
+	}
+	return checkpointHoldsWorkload(in.Spec.Prefill.Checkpoint, in.GetStatus().GetCondition(PrefillCheckpointReady))
+}
+
+func checkpointHoldsWorkload(ckpt *CheckpointSpec, cond *apis.Condition) bool {
+	if ckpt == nil || !ckpt.Enabled || ckpt.StartupPolicy != CheckpointStartupPolicyWaitForCheckpoint || cond == nil || !cond.IsFalse() {
+		return false
+	}
+	switch cond.Reason {
+	case CheckpointReasonCaptureInProgress, CheckpointReasonSnapshotNotFound:
+		return true
+	}
+	return false
 }

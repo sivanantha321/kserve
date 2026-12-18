@@ -124,6 +124,53 @@ func expectColdTemplate(ctx context.Context, svcName, ns string) {
 
 const podSnapshotWatchSettle = 500_000_000 // 500ms
 
+// expectSnapshotJob waits for the controller to create the role's capture job.
+func expectSnapshotJob(ctx context.Context, svcName, ns string) *snapshotv1alpha1.SnapshotJob {
+	GinkgoHelper()
+	job := &snapshotv1alpha1.SnapshotJob{}
+	Eventually(func(g Gomega, ctx context.Context) {
+		jobs := &snapshotv1alpha1.SnapshotJobList{}
+		g.Expect(envTest.List(ctx, jobs, client.InNamespace(ns), client.MatchingLabels{
+			constants.KubernetesAppNameLabelKey: svcName,
+			constants.CheckpointRoleLabelKey:    "main",
+		})).To(Succeed())
+		g.Expect(jobs.Items).To(HaveLen(1))
+		*job = jobs.Items[0]
+	}).WithContext(ctx).Should(Succeed())
+	return job
+}
+
+// setSnapshotJobCondition stands in for the Snapshot operator, which envtest does not run.
+func setSnapshotJobCondition(ctx context.Context, job *snapshotv1alpha1.SnapshotJob, condType, reason string) {
+	GinkgoHelper()
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &snapshotv1alpha1.SnapshotJob{}
+		if err := envTest.Get(ctx, client.ObjectKeyFromObject(job), current); err != nil {
+			return err
+		}
+		meta.SetStatusCondition(&current.Status.Conditions, metav1.Condition{
+			Type: condType, Status: metav1.ConditionTrue, Reason: reason, Message: "simulated",
+		})
+		if condType == snapshotv1alpha1.SnapshotJobConditionCompleted {
+			current.Status.PodSnapshotName = current.Name
+		}
+		return envTest.Status().Update(ctx, current)
+	})).To(Succeed())
+}
+
+// completeCapture simulates a successful capture of the service's main role and waits for the restore.
+func completeCapture(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, svcName, ns string) *snapshotv1alpha1.SnapshotJob {
+	GinkgoHelper()
+	pending := expectCheckpointCondition(ctx, llmSvc, corev1.ConditionFalse, v1alpha2.CheckpointReasonCaptureInProgress)
+	job := expectSnapshotJob(ctx, svcName, ns)
+	createPodSnapshot(ctx, job.Name, ns,
+		map[string]string{constants.CheckpointCompatibilityHashAnnotationKey: pending.Status.Checkpoints.Main.CompatibilityHash}, true)
+	setSnapshotJobCondition(ctx, job, snapshotv1alpha1.SnapshotJobConditionCompleted, snapshotv1alpha1.ReasonJobCompleted)
+	expectCheckpointCondition(ctx, llmSvc, corev1.ConditionTrue, "")
+	expectRestoreTemplate(ctx, svcName, ns, job.Name)
+	return job
+}
+
 var _ = Describe("LLMInferenceService Controller - Checkpoint", Ordered, func() {
 	BeforeAll(func(ctx SpecContext) {
 		PatchLLMISVCFeatureGates(ctx, envTest.Client, map[string]bool{"checkpoint": true})
@@ -217,5 +264,185 @@ var _ = Describe("LLMInferenceService Controller - Checkpoint", Ordered, func() 
 			g.Expect(current.Status.Checkpoints).To(BeNil())
 		}).WithContext(ctx).WithTimeout(2 * podSnapshotWatchSettle).Should(Succeed())
 		expectColdTemplate(ctx, svcName, testNs.Name)
+	})
+
+	It("captures the engine with a SnapshotJob and restores from its snapshot", func(ctx SpecContext) {
+		svcName := "test-ckpt-auto"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := checkpointService(svcName, testNs.Name, &v1alpha2.CheckpointSpec{Enabled: true})
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		pending := expectCheckpointCondition(ctx, llmSvc, corev1.ConditionFalse, v1alpha2.CheckpointReasonCaptureInProgress)
+		hash := pending.Status.Checkpoints.Main.CompatibilityHash
+		job := expectSnapshotJob(ctx, svcName, testNs.Name)
+		Expect(job.Spec.PodTemplate.Labels).To(BeComparableTo(map[string]string{
+			constants.KubernetesPartOfLabelKey:  constants.LLMInferenceServicePartOfValue,
+			constants.KubernetesAppNameLabelKey: svcName,
+			constants.CheckpointRoleLabelKey:    "main",
+		}))
+		Expect(job.Spec.PodSnapshotTemplate.Metadata.Annotations).To(BeComparableTo(
+			map[string]string{constants.CheckpointCompatibilityHashAnnotationKey: hash}))
+		expectColdTemplate(ctx, svcName, testNs.Name)
+
+		snap := createPodSnapshot(ctx, job.Name, testNs.Name,
+			map[string]string{constants.CheckpointCompatibilityHashAnnotationKey: hash}, true)
+		setSnapshotJobCondition(ctx, job, snapshotv1alpha1.SnapshotJobConditionCompleted, snapshotv1alpha1.ReasonJobCompleted)
+
+		expectCheckpointCondition(ctx, llmSvc, corev1.ConditionTrue, "")
+		expectRestoreTemplate(ctx, svcName, testNs.Name, job.Name)
+		Eventually(func(g Gomega, ctx context.Context) {
+			current := &snapshotv1alpha1.PodSnapshot{}
+			g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(snap), current)).To(Succeed())
+			g.Expect(current.OwnerReferences).To(HaveLen(1))
+			g.Expect(current.OwnerReferences[0].Name).To(BeComparableTo(svcName))
+		}).WithContext(ctx).Should(Succeed())
+	})
+
+	It("reports a failed capture without starting another", func(ctx SpecContext) {
+		svcName := "test-ckpt-failed"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := checkpointService(svcName, testNs.Name, &v1alpha2.CheckpointSpec{Enabled: true})
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		job := expectSnapshotJob(ctx, svcName, testNs.Name)
+		setSnapshotJobCondition(ctx, job, snapshotv1alpha1.SnapshotJobConditionFailed, snapshotv1alpha1.ReasonDeadlineExceeded)
+
+		expectCheckpointCondition(ctx, llmSvc, corev1.ConditionFalse, v1alpha2.CheckpointReasonCaptureFailed)
+		Consistently(func(g Gomega, ctx context.Context) {
+			current := &snapshotv1alpha1.SnapshotJob{}
+			g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(job), current)).To(Succeed())
+			g.Expect(current.UID).To(BeComparableTo(job.UID))
+		}).WithContext(ctx).WithTimeout(2 * podSnapshotWatchSettle).Should(Succeed())
+		expectColdTemplate(ctx, svcName, testNs.Name)
+	})
+
+	It("holds the workload at zero replicas until the snapshot is Ready under WaitForCheckpoint", func(ctx SpecContext) {
+		svcName := "test-ckpt-wait"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := checkpointService(svcName, testNs.Name, &v1alpha2.CheckpointSpec{
+			Enabled:       true,
+			StartupPolicy: v1alpha2.CheckpointStartupPolicyWaitForCheckpoint,
+		})
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		pending := expectCheckpointCondition(ctx, llmSvc, corev1.ConditionFalse, v1alpha2.CheckpointReasonCaptureInProgress)
+		hash := pending.Status.Checkpoints.Main.CompatibilityHash
+		Eventually(func(g Gomega, ctx context.Context) {
+			d := &appsv1.Deployment{}
+			g.Expect(envTest.Get(ctx, types.NamespacedName{Name: svcName + "-kserve", Namespace: testNs.Name}, d)).To(Succeed())
+			g.Expect(d.Spec.Replicas).To(BeComparableTo(ptr.To(int32(0))))
+			current := &v1alpha2.LLMInferenceService{}
+			g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current)).To(Succeed())
+			cond := current.Status.GetCondition(v1alpha2.WorkloadReady)
+			g.Expect(cond).ToNot(BeNil())
+			g.Expect(cond.Reason).To(BeComparableTo(v1alpha2.CheckpointReasonCaptureInProgress))
+		}).WithContext(ctx).Should(Succeed())
+
+		job := expectSnapshotJob(ctx, svcName, testNs.Name)
+		createPodSnapshot(ctx, job.Name, testNs.Name,
+			map[string]string{constants.CheckpointCompatibilityHashAnnotationKey: hash}, true)
+		setSnapshotJobCondition(ctx, job, snapshotv1alpha1.SnapshotJobConditionCompleted, snapshotv1alpha1.ReasonJobCompleted)
+
+		expectRestoreTemplate(ctx, svcName, testNs.Name, job.Name)
+		Eventually(func(g Gomega, ctx context.Context) {
+			d := &appsv1.Deployment{}
+			g.Expect(envTest.Get(ctx, types.NamespacedName{Name: svcName + "-kserve", Namespace: testNs.Name}, d)).To(Succeed())
+			g.Expect(d.Spec.Replicas).To(BeComparableTo(ptr.To(int32(1))))
+		}).WithContext(ctx).Should(Succeed())
+	})
+
+	It("starts another capture when the failed SnapshotJob is deleted", func(ctx SpecContext) {
+		svcName := "test-ckpt-recapture"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := checkpointService(svcName, testNs.Name, &v1alpha2.CheckpointSpec{Enabled: true})
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		job := expectSnapshotJob(ctx, svcName, testNs.Name)
+		setSnapshotJobCondition(ctx, job, snapshotv1alpha1.SnapshotJobConditionFailed, snapshotv1alpha1.ReasonDeadlineExceeded)
+		expectCheckpointCondition(ctx, llmSvc, corev1.ConditionFalse, v1alpha2.CheckpointReasonCaptureFailed)
+
+		Expect(envTest.Delete(ctx, job)).To(Succeed())
+		Eventually(func(g Gomega, ctx context.Context) {
+			current := &snapshotv1alpha1.SnapshotJob{}
+			g.Expect(envTest.Get(ctx, client.ObjectKeyFromObject(job), current)).To(Succeed())
+			g.Expect(current.UID).ToNot(BeComparableTo(job.UID))
+		}).WithContext(ctx).Should(Succeed())
+		expectCheckpointCondition(ctx, llmSvc, corev1.ConditionFalse, v1alpha2.CheckpointReasonCaptureInProgress)
+	})
+
+	It("captures again on an engine change and deletes the superseded job once the new snapshot is Ready", func(ctx SpecContext) {
+		svcName := "test-ckpt-change"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := checkpointService(svcName, testNs.Name, &v1alpha2.CheckpointSpec{Enabled: true})
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		first := completeCapture(ctx, llmSvc, svcName, testNs.Name)
+
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			current := &v1alpha2.LLMInferenceService{}
+			if err := envTest.Get(ctx, client.ObjectKeyFromObject(llmSvc), current); err != nil {
+				return err
+			}
+			current.Spec.Model.Name = ptr.To("qwen-v2")
+			return envTest.Update(ctx, current)
+		})).To(Succeed())
+
+		var second snapshotv1alpha1.SnapshotJob
+		Eventually(func(g Gomega, ctx context.Context) {
+			jobs := &snapshotv1alpha1.SnapshotJobList{}
+			g.Expect(envTest.List(ctx, jobs, client.InNamespace(testNs.Name), client.MatchingLabels{
+				constants.KubernetesAppNameLabelKey: svcName,
+			})).To(Succeed())
+			g.Expect(jobs.Items).To(HaveLen(2), "the superseded job stays until the new snapshot is Ready")
+			for _, j := range jobs.Items {
+				if j.Name != first.Name {
+					second = j
+				}
+			}
+		}).WithContext(ctx).Should(Succeed())
+		pending := expectCheckpointCondition(ctx, llmSvc, corev1.ConditionFalse, v1alpha2.CheckpointReasonCaptureInProgress)
+
+		createPodSnapshot(ctx, second.Name, testNs.Name,
+			map[string]string{constants.CheckpointCompatibilityHashAnnotationKey: pending.Status.Checkpoints.Main.CompatibilityHash}, true)
+		setSnapshotJobCondition(ctx, &second, snapshotv1alpha1.SnapshotJobConditionCompleted, snapshotv1alpha1.ReasonJobCompleted)
+
+		expectRestoreTemplate(ctx, svcName, testNs.Name, second.Name)
+		Eventually(func(g Gomega, ctx context.Context) {
+			jobs := &snapshotv1alpha1.SnapshotJobList{}
+			g.Expect(envTest.List(ctx, jobs, client.InNamespace(testNs.Name), client.MatchingLabels{
+				constants.KubernetesAppNameLabelKey: svcName,
+			})).To(Succeed())
+			g.Expect(jobs.Items).To(HaveLen(1))
+			g.Expect(jobs.Items[0].Name).To(BeComparableTo(second.Name))
+		}).WithContext(ctx).Should(Succeed())
+	})
+
+	It("leaves a captured snapshot unowned under deletionPolicy Retain", func(ctx SpecContext) {
+		svcName := "test-ckpt-retain"
+		testNs := NewTestNamespace(ctx, envTest)
+
+		llmSvc := checkpointService(svcName, testNs.Name, &v1alpha2.CheckpointSpec{
+			Enabled:        true,
+			DeletionPolicy: v1alpha2.CheckpointDeletionPolicyRetain,
+		})
+		Expect(envTest.Create(ctx, llmSvc)).To(Succeed())
+		defer func() { testNs.DeleteAndWait(ctx, llmSvc) }()
+
+		job := completeCapture(ctx, llmSvc, svcName, testNs.Name)
+		Consistently(func(g Gomega, ctx context.Context) {
+			current := &snapshotv1alpha1.PodSnapshot{}
+			g.Expect(envTest.Get(ctx, types.NamespacedName{Name: job.Name, Namespace: testNs.Name}, current)).To(Succeed())
+			g.Expect(current.OwnerReferences).To(BeEmpty())
+		}).WithContext(ctx).WithTimeout(2 * podSnapshotWatchSettle).Should(Succeed())
 	})
 })
