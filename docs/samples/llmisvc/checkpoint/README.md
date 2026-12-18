@@ -1,10 +1,8 @@
 # Checkpoint/Restore Examples
 
 > [!WARNING]
-> **Proposed, not implemented.** This document describes the planned `spec.checkpoint` API. The
-> field, the `CheckpointReady` condition and the `Checkpoint` feature gate do not exist yet. The
-> example manifests are inline below rather than in separate files, because the documentation
-> samples suite submits every `.yaml` under `docs/samples/llmisvc` to the API server.
+> **Experimental.** The API is `v1alpha2`, gated by the `Checkpoint` feature gate, and built on
+> Snapshot APIs that are pre-1.0.
 
 This directory describes how an `LLMInferenceService` starts engine replicas from a checkpoint of an
 already initialized worker, using NVIDIA's standalone [Snapshot](https://github.com/ai-dynamo/snapshot)
@@ -48,7 +46,7 @@ load weights.
 
   ```yaml
   llmisvc: |-
-    { "featureGates": { "Checkpoint": true } }
+    { "featureGates": { "checkpoint": true } }
   ```
 
 - The [Snapshot](https://github.com/ai-dynamo/snapshot#installation) operator and node agent installed
@@ -62,111 +60,23 @@ load weights.
 - From Snapshot's own requirements: Kubernetes 1.32+, Linux kernel 5.13+, containerd or CRI-O,
   NVIDIA GPU Operator 26.3+, kernel-mode driver 580+, MIG disabled, a cluster that permits the
   privileged node agent, and a shared snapshot store (an RWX storage class or an S3 bucket).
-- A vLLM image that honors the restore standby contract (see [The engine entrypoint](#the-engine-entrypoint)).
+- A vLLM engine for automatic capture, serving plain HTTP: `enableLLMInferenceServiceTLS` must be
+  off (see [The engine contract](#the-engine-contract)). `snapshotRef` restores have neither limit.
 - Single-node workloads, with one or more GPUs. A worker that uses tensor or expert parallelism across
   several GPUs on one node is supported. `spec.worker` (multi-node) and the DisaggregatedSet path are
   rejected.
 
 ## Examples
 
-### 1. Automatic capture, wait for the checkpoint
-
-KServe captures the worker first and keeps serving replicas at zero until the snapshot is Ready, so
-every replica restores.
-
-```yaml
-apiVersion: serving.kserve.io/v1alpha2
-kind: LLMInferenceService
-metadata:
-  name: qwen3-0-6b-ckpt
-spec:
-  model:
-    uri: hf://Qwen/Qwen3-0.6B
-    name: Qwen/Qwen3-0.6B
-  replicas: 2
-  checkpoint:
-    enabled: true
-    startupPolicy: WaitForCheckpoint
-    captureTimeout: 20m
-  router:
-    scheduler: { }
-    route: { }
-    gateway: { }
-  template:
-    containers:
-      - name: main
-        image: example.com/vllm-snapshot:latest
-        resources:
-          limits:
-            nvidia.com/gpu: '1'
-          requests:
-            nvidia.com/gpu: '1'
-            cpu: '4'
-            memory: 32Gi
-```
-
-### 2. Automatic capture, start cold immediately
-
-With the default `startupPolicy: Immediate`, replicas start cold while capture runs. When the snapshot
-becomes Ready, KServe updates the pod template and the Deployment rolls replicas onto restored pods.
-
-```yaml
-spec:
-  checkpoint:
-    enabled: true
-```
-
-### 3. Restore from an existing snapshot
-
-`snapshotRef` names a `PodSnapshot` in the same namespace, for example one retained from an earlier
-service with `deletionPolicy: Retain`. KServe runs no capture. The snapshot must be Ready and its
-compatibility hash must match the service's engine configuration.
-
-```yaml
-spec:
-  checkpoint:
-    enabled: true
-    snapshotRef:
-      name: qwen3-0-6b-ckpt-main-ckpt-3f9a1c2b7d
-```
-
-### 4. Prefill and decode
+| Sample | What it shows |
+|---|---|
+| [`llm-inference-service-checkpoint-wait.yaml`](llm-inference-service-checkpoint-wait.yaml) | Automatic capture with `startupPolicy: WaitForCheckpoint`: replicas stay at zero until the snapshot is Ready, so every replica restores. |
+| [`llm-inference-service-checkpoint-immediate.yaml`](llm-inference-service-checkpoint-immediate.yaml) | Automatic capture with the default `Immediate` policy: replicas start cold, then roll onto restored pods when the snapshot is Ready. |
+| [`llm-inference-service-checkpoint-snapshot-ref.yaml`](llm-inference-service-checkpoint-snapshot-ref.yaml) | Restore from an existing `PodSnapshot`, for example one retained with `deletionPolicy: Retain`. KServe runs no capture; the snapshot must be Ready and its compatibility hash must match. |
+| [`llm-inference-service-checkpoint-multi-gpu.yaml`](llm-inference-service-checkpoint-multi-gpu.yaml) | A tensor-parallel worker on four GPUs of one node, captured and restored as a whole. The restore node needs the same number of free GPUs. |
 
 `spec.checkpoint` covers the decode (main) workload and `spec.prefill.checkpoint` the prefill
 workload. Each role gets its own capture and snapshot.
-
-```yaml
-spec:
-  checkpoint:
-    enabled: true
-  prefill:
-    replicas: 1
-    checkpoint:
-      enabled: true
-```
-
-### 5. Multi-GPU worker on one node
-
-A worker that shards the model across several GPUs on one node is checkpointed and restored as a
-whole. The restore node needs the same number of free GPUs.
-
-```yaml
-spec:
-  parallelism:
-    tensor: 4
-  checkpoint:
-    enabled: true
-    startupPolicy: WaitForCheckpoint
-    captureTimeout: 60m
-  template:
-    containers:
-      - name: main
-        resources:
-          limits:
-            nvidia.com/gpu: '4'
-          requests:
-            nvidia.com/gpu: '4'
-```
 
 ## How It Works
 
@@ -182,8 +92,11 @@ spec:
 | `captureTimeout` | unset | Deadline for the capture pod (`SnapshotJob` `activeDeadlineSeconds`). |
 | `checkpointRetryLimit` | Snapshot's default | Extra attempts, 0 to 10, the Snapshot agent makes to checkpoint the running capture pod (`SnapshotJob` `podSnapshotTemplate.checkpointRetryLimit`). `0` means one attempt. Ignored until a Snapshot release after v0.3.2 supports per-checkpoint retry limits. |
 
-The admission webhook rejects `checkpoint` when the feature gate is off, together with `spec.worker`
-or the DisaggregatedSet path, and `snapshotRef` combined with `captureTimeout` or `checkpointRetryLimit`.
+The admission webhook rejects `checkpoint` together with `spec.worker`, `snapshotRef` combined with
+`captureTimeout` or `checkpointRetryLimit`, a non-positive `captureTimeout`, and a
+`targetContainerName` missing from the template. With the feature gate off the field is ignored and
+pods start cold. The DisaggregatedSet path, TLS-enabled and non-vLLM capture are reported on the
+condition with reason `UnsupportedWorkload` and start cold.
 
 ### Retries
 
@@ -192,12 +105,12 @@ pod, up to `checkpointRetryLimit` times. The model stays loaded, so a retry is c
 
 KServe doesn't retry a failed capture. When the `SnapshotJob` fails (the pod failed to initialize, the
 checkpoint retries ran out, or `captureTimeout` passed), `CheckpointReady` stays `False` with reason
-`CaptureFailed`. With `Immediate`, replicas keep serving cold; with `WaitForCheckpoint`, they stay at
-zero. Changing the engine configuration starts a new capture, and so does deleting the failed
+`CaptureFailed`, and replicas serve cold under either startup policy: KServe would otherwise hold a
+`WaitForCheckpoint` workload at zero until someone deleted the job. Changing the engine configuration starts a new capture, and so does deleting the failed
 `SnapshotJob` (see [Troubleshooting](#checkpointreadyfalse-with-reason-capturefailed)).
 
-KServe doesn't retry failed restores either. The kubelet restarts the pod, and the restore startup
-probe limits how long each restore may take.
+KServe doesn't retry failed restores either. The kubelet restarts the pod, and Snapshot's startup
+gate limits how long each restore may take.
 
 ### Where snapshots are stored
 
@@ -222,52 +135,60 @@ guide.
 ```
 LLMInferenceService (checkpoint.enabled)
         |
-compatibility hash = sha256(namespace, name, UID, role, engine pod spec, images, GPU resources)
+compatibility hash = sha256(role, model, engine template, parallelism, KV cache offloading, target container)
         |
 snapshotRef set? -- yes --> get PodSnapshot, require Ready and matching hash
         | no
-SnapshotJob <name>-<role>-ckpt-<hash>
-  pod template = rendered engine pod, 1 replica
+SnapshotJob <name>-<role>-ckpt-<hash[:10]>
+  pod template = rendered cold engine pod, no ModelExpress, checkpoint labels only
         |
-capture pod: download -> load weights -> init engine -> warm up
+capture pod: download -> load weights -> init engine -> /health answers
         |
 Snapshot agent: CRIU + cuda-checkpoint --> PodSnapshot (RWX PVC or S3)
         |
-engine pod template gets restore annotations, startup probe and standby env
+engine pod template is shaped by Snapshot's restore pod contract
         |
 new pod: Snapshot agent restores the process --> engine serves
 ```
 
-Any change to the engine configuration changes the hash, so KServe starts a new capture. The old
-`SnapshotJob` is removed once the new snapshot is Ready.
+The hash leaves out the service name, so a retained snapshot can restore into another service with
+the same engine. Any change to the engine configuration changes it, so KServe starts a new capture.
+The old `SnapshotJob` is removed once the new snapshot is Ready. Under `deletionPolicy: Delete` the
+service owns the captured `PodSnapshot`, which Snapshot creates without an owner.
 
 ### What the controller adds to engine pods
 
-Only once the snapshot is Ready, on the target container:
+Only once the snapshot is Ready, KServe shapes the pod template with Snapshot's `podcontract` package:
 
 | Setting | Value |
 |---|---|
-| Restore candidate annotations | Snapshot name and UID, content name, target containers and compatibility hash, following Snapshot's pod contract |
-| `SNAPSHOT_RESTORE_STANDBY` | `1` |
-| Startup probe | Waits for Snapshot's restore-complete file, unless the container already defines a startup, liveness or readiness probe |
+| `nvidia.com/restore-from` annotation | The `PodSnapshot` name |
+| `snapshot-control` volume and `SNAPSHOT_CONTROL_DIR` | Snapshot's control directory |
+| Startup gate | Waits for Snapshot's `restore-complete` file |
+| Seccomp | Snapshot's Localhost profile `profiles/block-iouring.json` replaces the presets' `RuntimeDefault` |
 | ModelExpress wiring | Removed |
 
 Before the snapshot is Ready, or if Snapshot isn't installed, the pod template is the same as without
-checkpointing.
+checkpointing. A template that already sets another Localhost seccomp profile on the target container
+cannot restore.
 
-### The engine entrypoint
+### The engine contract
 
-A restore pod has to stop before the engine initializes, so the Snapshot agent can replace the
-process with the checkpointed one. The container entrypoint checks `SNAPSHOT_RESTORE_STANDBY`. If
-it is set, the entrypoint records the restore context and sleeps. If not, it runs the engine normally.
-Dynamo implements this in `maybe_run_restore_standby_mode()`, and KServe's vLLM presets need the
-same behavior from the image they run. A container that ignores the variable starts cold, even though
-it carries the restore annotations.
+The engine needs no changes. Snapshot replaces a restore container's command with its restore proxy,
+so the restored pod never runs the preset's `vllm serve` command.
+
+The capture `SnapshotJob` tells Snapshot the engine is ready to checkpoint when `GET /health` on port
+8000 succeeds, which vLLM answers once the model is loaded. Snapshot's probe speaks plain HTTP only, so
+KServe refuses automatic capture when `enableLLMInferenceServiceTLS` is on, and the condition reports
+`UnsupportedWorkload`. The capture pod receives no traffic, since no Service or InferencePool selects
+it, so KServe does not pause generation before the checkpoint.
 
 ### Status
 
 The `CheckpointReady` condition (`PrefillCheckpointReady` for prefill) reports the snapshot state.
-With `Immediate` it does not affect `Ready`. With `WaitForCheckpoint` it gates `WorkloadsReady`.
+With `Immediate` it does not affect `Ready`. With `WaitForCheckpoint`, while capture runs or the
+snapshot is missing, the Deployment stays at zero replicas, the KEDA `ScaledObject` is withheld, and
+`WorkloadsReady` is `False` with the checkpoint reason.
 `status.checkpoints.main` and `status.checkpoints.prefill` record the `podSnapshotName` and
 `compatibilityHash` in use.
 
@@ -279,6 +200,7 @@ With `Immediate` it does not affect `Ready`. With `WaitForCheckpoint` it gates `
 | `snapshotRef` does not exist | `False` | `SnapshotNotFound` |
 | Snapshot hash does not match the engine configuration | `False` | `SnapshotIncompatible` |
 | Snapshot CRDs are not installed | `False`; replicas start cold | `SnapshotAPIUnavailable` |
+| Multi-node, DisaggregatedSet, TLS or non-vLLM capture | `False`; replicas start cold | `UnsupportedWorkload` |
 
 A stopped service ignores the checkpoint configuration, so stopping always works.
 
@@ -288,10 +210,11 @@ A stopped service ignores the checkpoint configuration, so stopping always works
   `cuda-checkpoint` cannot restore InfiniBand or NCCL state across nodes.
 - The restore node must have the same GPU model and driver version as the capture node, and enough
   free GPUs for the whole worker.
-- vLLM only at first. SGLang is planned. TensorRT-LLM is out of scope.
+- Automatic capture supports vLLM over plain HTTP. SGLang is planned. TensorRT-LLM is out of scope.
+- `checkpointRetryLimit` is not passed to Snapshot until a release after v0.3.2 supports it.
 - The Snapshot APIs are pre-1.0 and may change.
-- The node agent is privileged. KServe itself needs no extra privileges; it only creates
-  `SnapshotJob` objects and reads `PodSnapshot` objects.
+- The node agent is privileged. KServe itself needs no extra privileges; it creates `SnapshotJob`
+  objects, reads `PodSnapshot` objects and adds itself as their owner.
 
 ## Verification
 
@@ -300,7 +223,7 @@ A stopped service ignores the checkpoint configuration, so stopping always works
 kubectl get llminferenceservice <name> -o jsonpath='{.status.conditions[?(@.type=="CheckpointReady")]}'
 
 # The capture job and the snapshot it produced
-kubectl get snapshotjobs,podsnapshots -l serving.kserve.io/llminferenceservice=<name>
+kubectl get snapshotjobs,podsnapshots -l app.kubernetes.io/name=<name>,serving.kserve.io/checkpoint-role
 
 # The store the snapshot was written to
 kubectl get podsnapshotcontent "$(kubectl get podsnapshot <podsnapshot> -o jsonpath='{.status.boundSnapshotContentName}')" \
@@ -335,12 +258,13 @@ cause, delete the failed `SnapshotJob` and KServe creates a new one. Delete it b
 job for another role (and the snapshot it owns) is left alone:
 
 ```bash
-kubectl get snapshotjobs -l serving.kserve.io/llminferenceservice=<name>
+kubectl get snapshotjobs -l app.kubernetes.io/name=<name>,serving.kserve.io/checkpoint-role
 kubectl delete snapshotjob <failed-job-name>
 ```
 
 ### Pods start cold even though the snapshot is Ready
 
-Check that the image's entrypoint honors `SNAPSHOT_RESTORE_STANDBY`. Pods created before the
-snapshot became Ready start cold until the rollout replaces them. See the
+Check that the pod template carries `nvidia.com/restore-from`, and that the restore node has the
+capture node's GPU model and driver. Pods created before the snapshot became Ready start cold until
+the rollout replaces them. See the
 [Snapshot restore troubleshooting guide](https://github.com/ai-dynamo/snapshot/blob/main/docs/troubleshooting/restores.md).

@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/ai-dynamo/snapshot/api/podcontract"
 	snapshotv1alpha1 "github.com/ai-dynamo/snapshot/api/v1alpha1"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/kmeta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,6 +46,9 @@ import (
 const (
 	checkpointRoleMain    = "main"
 	checkpointRolePrefill = "prefill"
+
+	// checkpointEnginePort is the vLLM preset's serving port, whose /health gates capture.
+	checkpointEnginePort = 8000
 )
 
 // checkpointRestore is the snapshot a workload role restores from in this reconcile.
@@ -194,6 +199,12 @@ func (r *LLMISVCReconciler) resolvePodSnapshot(ctx context.Context, llmSvc *v1al
 // restores from its PodSnapshot once Ready. A failed job is reported and never replaced;
 // deleting it or changing the engine starts a new capture.
 func (r *LLMISVCReconciler) reconcileCapture(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, config *Config, role checkpointRole, hash, target string) (*checkpointRestore, error) {
+	if config.EnableTLS {
+		// Snapshot's checkpoint readiness probe speaks plain HTTP only.
+		role.markNotReady(v1alpha2.CheckpointReasonUnsupportedWorkload,
+			"automatic capture does not support TLS-enabled workloads; set snapshotRef or disable TLS")
+		return nil, nil
+	}
 	template, err := r.capturePodTemplate(ctx, llmSvc, config, role.name)
 	if err != nil {
 		return nil, err
@@ -201,6 +212,11 @@ func (r *LLMISVCReconciler) reconcileCapture(ctx context.Context, llmSvc *v1alph
 	if template == nil || utils.GetContainerWithName(&template.Spec, target) == nil {
 		role.markNotReady(v1alpha2.CheckpointReasonUnsupportedWorkload,
 			"the workload template has no container %s to capture", target)
+		return nil, nil
+	}
+	if !runsVLLM(utils.GetContainerWithName(&template.Spec, target)) {
+		role.markNotReady(v1alpha2.CheckpointReasonUnsupportedWorkload,
+			"automatic capture supports vLLM engines only; container %s does not run vllm", target)
 		return nil, nil
 	}
 
@@ -295,6 +311,15 @@ func expectedSnapshotJob(llmSvc *v1alpha2.LLMInferenceService, role, hash, targe
 					Annotations: map[string]string{constants.CheckpointCompatibilityHashAnnotationKey: hash},
 				},
 				TargetContainers: []string{target},
+				Containers: []snapshotv1alpha1.ContainerSnapshotConfig{{
+					Name: target,
+					CheckpointReadinessProbe: &snapshotv1alpha1.CheckpointReadinessProbe{
+						CheckpointReadinessProbeHandler: snapshotv1alpha1.CheckpointReadinessProbeHandler{
+							HTTPGet: &snapshotv1alpha1.HTTPGetAction{Path: "/health", Port: intstr.FromInt32(checkpointEnginePort)},
+						},
+						PeriodSeconds: 5,
+					},
+				}},
 			},
 		},
 	}
@@ -363,6 +388,11 @@ func (r *LLMISVCReconciler) deleteSnapshotJobs(ctx context.Context, llmSvc *v1al
 		}
 	}
 	return nil
+}
+
+// runsVLLM reports whether the container's command line starts vLLM, whose /health gates capture.
+func runsVLLM(c *corev1.Container) bool {
+	return strings.Contains(strings.Join(append(append([]string{}, c.Command...), c.Args...), " "), "vllm")
 }
 
 func waitsForCheckpoint(ckpt *v1alpha2.CheckpointSpec) bool {

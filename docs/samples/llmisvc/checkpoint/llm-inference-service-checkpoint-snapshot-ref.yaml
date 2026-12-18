@@ -1,0 +1,28 @@
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen3-0-6b-ckpt-ref
+spec:
+  model:
+    uri: hf://Qwen/Qwen3-0.6B
+    name: Qwen/Qwen3-0.6B
+  replicas: 2
+  checkpoint:
+    enabled: true
+    snapshotRef:
+      name: qwen3-0-6b-ckpt-main-ckpt-3f9a1c2b7d
+  router:
+    scheduler: { }
+    route: { }
+    gateway: { }
+  template:
+    containers:
+      - name: main
+        image: example.com/vllm:latest
+        resources:
+          limits:
+            nvidia.com/gpu: '1'
+          requests:
+            nvidia.com/gpu: '1'
+            cpu: '4'
+            memory: 32Gi

@@ -44,8 +44,14 @@ func checkpointService(name, ns string, ckpt *v1alpha2.CheckpointSpec) *v1alpha2
 	return &v1alpha2.LLMInferenceService{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha2.LLMInferenceServiceSpec{
-			Model:        v1alpha2.LLMModelSpec{Name: ptr.To("qwen"), URI: *modelURL},
-			WorkloadSpec: v1alpha2.WorkloadSpec{Checkpoint: ckpt},
+			Model: v1alpha2.LLMModelSpec{Name: ptr.To("qwen"), URI: *modelURL},
+			WorkloadSpec: v1alpha2.WorkloadSpec{
+				Checkpoint: ckpt,
+				// Automatic capture supports vLLM engines only.
+				Template: &corev1.PodSpec{Containers: []corev1.Container{{
+					Name: "main", Image: "vllm/vllm-openai:latest", Command: []string{"vllm", "serve"},
+				}}},
+			},
 			Router: &v1alpha2.RouterSpec{
 				Route:     &v1alpha2.GatewayRoutesSpec{},
 				Gateway:   &v1alpha2.GatewaySpec{},
@@ -174,8 +180,11 @@ func completeCapture(ctx context.Context, llmSvc *v1alpha2.LLMInferenceService, 
 var _ = Describe("LLMInferenceService Controller - Checkpoint", Ordered, func() {
 	BeforeAll(func(ctx SpecContext) {
 		PatchLLMISVCFeatureGates(ctx, envTest.Client, map[string]bool{"checkpoint": true})
+		// Automatic capture refuses TLS workloads: Snapshot's readiness probe speaks plain HTTP only.
+		PatchIngressConfigKey(ctx, envTest.Client, "enableLLMInferenceServiceTLS", false)
 		DeferCleanup(func(ctx SpecContext) {
 			PatchLLMISVCFeatureGates(ctx, envTest.Client, nil)
+			PatchIngressConfigKey(ctx, envTest.Client, "enableLLMInferenceServiceTLS", true)
 		})
 	})
 

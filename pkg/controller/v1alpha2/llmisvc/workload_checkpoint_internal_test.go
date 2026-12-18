@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"knative.dev/pkg/apis"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -259,6 +260,15 @@ func TestExpectedSnapshotJob(t *testing.T) {
 					Annotations: map[string]string{constants.CheckpointCompatibilityHashAnnotationKey: "0123456789abcdef"},
 				},
 				TargetContainers: []string{"main"},
+				Containers: []snapshotv1alpha1.ContainerSnapshotConfig{{
+					Name: "main",
+					CheckpointReadinessProbe: &snapshotv1alpha1.CheckpointReadinessProbe{
+						CheckpointReadinessProbeHandler: snapshotv1alpha1.CheckpointReadinessProbeHandler{
+							HTTPGet: &snapshotv1alpha1.HTTPGetAction{Path: "/health", Port: intstr.FromInt32(8000)},
+						},
+						PeriodSeconds: 5,
+					},
+				}},
 			},
 		},
 	}
@@ -320,6 +330,50 @@ func TestCheckpointHoldsWorkload(t *testing.T) {
 			svc := &v1alpha2.LLMInferenceService{Spec: v1alpha2.LLMInferenceServiceSpec{WorkloadSpec: v1alpha2.WorkloadSpec{Checkpoint: tt.ckpt}}}
 			svc.MarkCheckpointNotReady(tt.reason, "")
 			require.Equal(t, tt.want, svc.MainCheckpointHoldsWorkload())
+		})
+	}
+}
+
+func TestReconcileCheckpointRejectsTLSCapture(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha2.AddToScheme(scheme))
+	require.NoError(t, snapshotv1alpha1.AddToScheme(scheme))
+	llmSvc := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Model:        checkpointTestModel(t),
+			WorkloadSpec: v1alpha2.WorkloadSpec{Checkpoint: &v1alpha2.CheckpointSpec{Enabled: true}},
+		},
+	}
+	r := &LLMISVCReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), SnapshotAvailable: true}
+	config := &Config{FeatureGates: FeatureGates{Checkpoint: true}, EnableTLS: true}
+
+	require.NoError(t, r.reconcileCheckpoint(t.Context(), llmSvc, config))
+
+	require.Empty(t, config.CheckpointRestores)
+	cond := llmSvc.Status.GetCondition(v1alpha2.CheckpointReady)
+	require.NotNil(t, cond)
+	require.Equal(t, corev1.ConditionFalse, cond.Status)
+	require.Equal(t, v1alpha2.CheckpointReasonUnsupportedWorkload, cond.Reason)
+	jobs := &snapshotv1alpha1.SnapshotJobList{}
+	require.NoError(t, r.List(t.Context(), jobs))
+	require.Empty(t, jobs.Items)
+}
+
+func TestRunsVLLM(t *testing.T) {
+	tests := []struct {
+		name      string
+		container corev1.Container
+		want      bool
+	}{
+		{name: "preset shell launching vllm", container: corev1.Container{Command: []string{"/bin/bash", "-c"}, Args: []string{"exec vllm serve /mnt/models"}}, want: true},
+		{name: "vllm entrypoint", container: corev1.Container{Command: []string{"vllm", "serve"}}, want: true},
+		{name: "sglang", container: corev1.Container{Command: []string{"python3", "-m", "sglang.launch_server"}}},
+		{name: "image default entrypoint", container: corev1.Container{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, runsVLLM(&tt.container))
 		})
 	}
 }
