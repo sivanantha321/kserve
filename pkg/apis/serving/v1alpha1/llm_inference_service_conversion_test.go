@@ -1413,3 +1413,75 @@ func TestLLMInferenceServiceConversion_NilConfidentialPreserved(t *testing.T) {
 	require.NoError(t, restored.ConvertFrom(hub))
 	assert.Nil(t, restored.Spec.Model.Confidential)
 }
+
+func TestLLMInferenceServiceConversion_PreservesCheckpoint(t *testing.T) {
+	hub := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec: v1alpha2.LLMInferenceServiceSpec{
+			Model: v1alpha2.LLMModelSpec{URI: *apis.HTTPS("example.com")},
+			WorkloadSpec: v1alpha2.WorkloadSpec{
+				Checkpoint: &v1alpha2.CheckpointSpec{
+					Enabled:              true,
+					StartupPolicy:        v1alpha2.CheckpointStartupPolicyWaitForCheckpoint,
+					DeletionPolicy:       v1alpha2.CheckpointDeletionPolicyRetain,
+					TargetContainerName:  "engine",
+					CaptureTimeout:       &metav1.Duration{Duration: 1200_000_000_000},
+					CheckpointRetryLimit: ptr.To(int32(3)),
+				},
+			},
+			Prefill: &v1alpha2.WorkloadSpec{
+				Checkpoint: &v1alpha2.CheckpointSpec{
+					Enabled:     true,
+					SnapshotRef: &corev1.LocalObjectReference{Name: "prefill-snap"},
+				},
+			},
+		},
+		Status: v1alpha2.LLMInferenceServiceStatus{
+			Checkpoints: &v1alpha2.CheckpointsStatus{
+				Main:    &v1alpha2.CheckpointStatus{PodSnapshotName: "main-snap", CompatibilityHash: "abc"},
+				Prefill: &v1alpha2.CheckpointStatus{CompatibilityHash: "def"},
+			},
+		},
+	}
+
+	spoke := &LLMInferenceService{}
+	require.NoError(t, spoke.ConvertFrom(hub))
+	require.Equal(t, &CheckpointSpec{
+		Enabled:              true,
+		StartupPolicy:        CheckpointStartupPolicyWaitForCheckpoint,
+		DeletionPolicy:       CheckpointDeletionPolicyRetain,
+		TargetContainerName:  "engine",
+		CaptureTimeout:       &metav1.Duration{Duration: 1200_000_000_000},
+		CheckpointRetryLimit: ptr.To(int32(3)),
+	}, spoke.Spec.Checkpoint)
+	require.Equal(t, &CheckpointSpec{
+		Enabled:     true,
+		SnapshotRef: &corev1.LocalObjectReference{Name: "prefill-snap"},
+	}, spoke.Spec.Prefill.Checkpoint)
+	require.Equal(t, &CheckpointsStatus{
+		Main:    &CheckpointStatus{PodSnapshotName: "main-snap", CompatibilityHash: "abc"},
+		Prefill: &CheckpointStatus{CompatibilityHash: "def"},
+	}, spoke.Status.Checkpoints)
+
+	restored := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, spoke.ConvertTo(restored))
+	require.Equal(t, hub.Spec.Checkpoint, restored.Spec.Checkpoint)
+	require.Equal(t, hub.Spec.Prefill.Checkpoint, restored.Spec.Prefill.Checkpoint)
+	require.Equal(t, hub.Status.Checkpoints, restored.Status.Checkpoints)
+}
+
+func TestLLMInferenceServiceConversion_NilCheckpointPreserved(t *testing.T) {
+	hub := &v1alpha2.LLMInferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec:       v1alpha2.LLMInferenceServiceSpec{Model: v1alpha2.LLMModelSpec{URI: *apis.HTTPS("example.com")}},
+	}
+	spoke := &LLMInferenceService{}
+	require.NoError(t, spoke.ConvertFrom(hub))
+	require.Nil(t, spoke.Spec.Checkpoint)
+	require.Nil(t, spoke.Status.Checkpoints)
+
+	restored := &v1alpha2.LLMInferenceService{}
+	require.NoError(t, spoke.ConvertTo(restored))
+	require.Nil(t, restored.Spec.Checkpoint)
+	require.Nil(t, restored.Status.Checkpoints)
+}

@@ -648,3 +648,44 @@ func TestValidateCreateConfidential_V1Alpha1(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateCreateCheckpoint(t *testing.T) {
+	tests := []struct {
+		name     string
+		workload WorkloadSpec
+		wantErr  string
+	}{
+		{
+			name:     "capture is accepted",
+			workload: WorkloadSpec{Checkpoint: &CheckpointSpec{Enabled: true, CaptureTimeout: &metav1.Duration{Duration: 600_000_000_000}}},
+		},
+		{
+			name:     "multi-node workload is rejected",
+			workload: WorkloadSpec{Checkpoint: &CheckpointSpec{Enabled: true}, Worker: &corev1.PodSpec{}},
+			wantErr:  "spec.checkpoint",
+		},
+		{
+			name: "snapshotRef with captureTimeout is rejected",
+			workload: WorkloadSpec{Checkpoint: &CheckpointSpec{
+				Enabled:        true,
+				SnapshotRef:    &corev1.LocalObjectReference{Name: "snap"},
+				CaptureTimeout: &metav1.Duration{Duration: 600_000_000_000},
+			}},
+			wantErr: "spec.checkpoint.captureTimeout",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			llmSvc := &LLMInferenceService{
+				ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
+				Spec:       LLMInferenceServiceSpec{WorkloadSpec: tt.workload},
+			}
+			_, err := (&LLMInferenceServiceValidator{}).ValidateCreate(t.Context(), llmSvc)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}

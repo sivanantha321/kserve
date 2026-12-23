@@ -246,7 +246,8 @@ const (
 //
 // Supported on single-node workloads (one or more GPUs on one node) only. The
 // restore node must have the same GPU model and driver version as the capture
-// node. The engine container must honor the SNAPSHOT_RESTORE_STANDBY contract.
+// node. Automatic capture needs a vLLM engine serving plain HTTP: Snapshot waits
+// for its /health endpoint before checkpointing.
 // Snapshots are stored in the Snapshot installation's default SnapshotStore.
 // A failed capture is not retried; change the engine configuration or delete the
 // failed SnapshotJob to capture again.

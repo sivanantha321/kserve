@@ -60,6 +60,7 @@ func (src *LLMInferenceService) ConvertTo(dstRaw conversion.Hub) error {
 		Status:  src.Status.Status,
 		Address: src.Status.Address, //nolint:staticcheck // SA1019: conversion keeps the deprecated field round-tripping
 	}
+	dst.Status.Checkpoints = convertCheckpointsStatusToV1Alpha2(src.Status.Checkpoints)
 	for _, addr := range src.Status.Addresses {
 		dst.Status.Addresses = append(dst.Status.Addresses, v1alpha2.SourcedAddress{
 			Addressable: addr,
@@ -89,6 +90,7 @@ func (dst *LLMInferenceService) ConvertFrom(srcRaw conversion.Hub) error {
 		Status: src.Status.Status,
 	}
 	dst.Status.Address = src.Status.Address //nolint:staticcheck // retained for schema compatibility
+	dst.Status.Checkpoints = convertCheckpointsStatusFromV1Alpha2(src.Status.Checkpoints)
 	for _, sa := range src.Status.Addresses {
 		dst.Status.Addresses = append(dst.Status.Addresses, sa.Addressable)
 	}
@@ -442,6 +444,8 @@ func convertWorkloadSpecToV1Alpha2(src *WorkloadSpec) v1alpha2.WorkloadSpec {
 		}
 	}
 
+	dst.Checkpoint = convertCheckpointToV1Alpha2(src.Checkpoint)
+
 	return dst
 }
 
@@ -479,6 +483,8 @@ func convertWorkloadSpecFromV1Alpha2(src *v1alpha2.WorkloadSpec) WorkloadSpec {
 			MaxSurge:       src.RolloutStrategy.MaxSurge,
 		}
 	}
+
+	dst.Checkpoint = convertCheckpointFromV1Alpha2(src.Checkpoint)
 
 	return dst
 }
@@ -800,5 +806,55 @@ func restoreCriticalityFromAnnotations(meta *metav1.ObjectMeta, model *LLMModelS
 	// Clean up empty annotations map
 	if len(meta.Annotations) == 0 {
 		meta.Annotations = nil
+	}
+}
+
+func convertCheckpointToV1Alpha2(src *CheckpointSpec) *v1alpha2.CheckpointSpec {
+	if src == nil {
+		return nil
+	}
+	return &v1alpha2.CheckpointSpec{
+		Enabled:              src.Enabled,
+		StartupPolicy:        v1alpha2.CheckpointStartupPolicy(src.StartupPolicy),
+		SnapshotRef:          src.SnapshotRef,
+		DeletionPolicy:       v1alpha2.CheckpointDeletionPolicy(src.DeletionPolicy),
+		TargetContainerName:  src.TargetContainerName,
+		CaptureTimeout:       src.CaptureTimeout,
+		CheckpointRetryLimit: src.CheckpointRetryLimit,
+	}
+}
+
+func convertCheckpointFromV1Alpha2(src *v1alpha2.CheckpointSpec) *CheckpointSpec {
+	if src == nil {
+		return nil
+	}
+	return &CheckpointSpec{
+		Enabled:              src.Enabled,
+		StartupPolicy:        CheckpointStartupPolicy(src.StartupPolicy),
+		SnapshotRef:          src.SnapshotRef,
+		DeletionPolicy:       CheckpointDeletionPolicy(src.DeletionPolicy),
+		TargetContainerName:  src.TargetContainerName,
+		CaptureTimeout:       src.CaptureTimeout,
+		CheckpointRetryLimit: src.CheckpointRetryLimit,
+	}
+}
+
+func convertCheckpointsStatusToV1Alpha2(src *CheckpointsStatus) *v1alpha2.CheckpointsStatus {
+	if src == nil {
+		return nil
+	}
+	return &v1alpha2.CheckpointsStatus{
+		Main:    (*v1alpha2.CheckpointStatus)(src.Main),
+		Prefill: (*v1alpha2.CheckpointStatus)(src.Prefill),
+	}
+}
+
+func convertCheckpointsStatusFromV1Alpha2(src *v1alpha2.CheckpointsStatus) *CheckpointsStatus {
+	if src == nil {
+		return nil
+	}
+	return &CheckpointsStatus{
+		Main:    (*CheckpointStatus)(src.Main),
+		Prefill: (*CheckpointStatus)(src.Prefill),
 	}
 }

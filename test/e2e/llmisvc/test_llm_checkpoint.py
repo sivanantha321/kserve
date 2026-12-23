@@ -18,7 +18,7 @@ All tests need the checkpoint feature gate. cluster_cpu tests need only the Snap
 CRDs (test/scripts/gh-actions/setup-snapshot.sh with SNAPSHOT_CRDS_ONLY=true) and check
 admission and the rendered SnapshotJob. cluster_nvidia tests need the full Snapshot
 install and CHECKPOINT_VLLM_CUDA_IMAGE, and capture and restore for real.
-Services use v1alpha2 because v1alpha1 conversion drops spec.checkpoint.
+Services use v1alpha2, the storage version.
 """
 
 from __future__ import annotations

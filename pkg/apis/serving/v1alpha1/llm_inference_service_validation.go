@@ -86,6 +86,7 @@ func (l *LLMInferenceServiceValidator) validate(ctx context.Context, prev *LLMIn
 		l.validateLoRAAdapters(llmSvc),
 		kservevalidation.ValidateManagedDRAAnnotations(llmSvc.GetAnnotations()),
 		l.validateModelExpress(llmSvc),
+		l.validateCheckpoint(llmSvc),
 		confidentialErrs,
 		v1alpha2.ValidateLoRAModelRoutingStrategyAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
 		v1alpha2.ValidateRouteRuleNamingAnnotation(llmSvc.Spec.Annotations, field.NewPath("spec", "annotations")),
@@ -536,5 +537,16 @@ func (l *LLMInferenceServiceValidator) validateTrafficFields(
 		))
 	}
 
+	return allErrs
+}
+
+// validateCheckpoint applies the v1alpha2 checkpoint rules to spec.checkpoint and spec.prefill.checkpoint.
+func (l *LLMInferenceServiceValidator) validateCheckpoint(llmSvc *LLMInferenceService) field.ErrorList {
+	main := convertWorkloadSpecToV1Alpha2(&llmSvc.Spec.WorkloadSpec)
+	allErrs := v1alpha2.ValidateWorkloadCheckpoint(field.NewPath("spec"), &main)
+	if llmSvc.Spec.Prefill != nil {
+		prefill := convertWorkloadSpecToV1Alpha2(llmSvc.Spec.Prefill)
+		allErrs = append(allErrs, v1alpha2.ValidateWorkloadCheckpoint(field.NewPath("spec", "prefill"), &prefill)...)
+	}
 	return allErrs
 }

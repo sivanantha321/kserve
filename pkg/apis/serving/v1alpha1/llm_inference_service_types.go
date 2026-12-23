@@ -195,6 +195,94 @@ type WorkloadSpec struct {
 	// When omitted, Kubernetes/LWS defaults apply.
 	// +optional
 	RolloutStrategy *RolloutStrategy `json:"rolloutStrategy,omitempty"`
+
+	// Checkpoint enables experimental checkpoint/restore of the engine process for
+	// this workload through NVIDIA Snapshot (https://github.com/ai-dynamo/snapshot).
+	// See CheckpointSpec for prerequisites and behavior.
+	// +optional
+	Checkpoint *CheckpointSpec `json:"checkpoint,omitempty"`
+}
+
+// CheckpointStartupPolicy controls when serving replicas start relative to capture.
+// +kubebuilder:validation:Enum=Immediate;WaitForCheckpoint
+type CheckpointStartupPolicy string
+
+const (
+	// CheckpointStartupPolicyImmediate starts replicas cold while capture runs,
+	// then rolls them onto restored pods once the snapshot is Ready.
+	CheckpointStartupPolicyImmediate CheckpointStartupPolicy = "Immediate"
+	// CheckpointStartupPolicyWaitForCheckpoint keeps replicas at zero until the
+	// snapshot is Ready, so every replica restores.
+	CheckpointStartupPolicyWaitForCheckpoint CheckpointStartupPolicy = "WaitForCheckpoint"
+)
+
+// CheckpointDeletionPolicy controls what happens to controller-created capture
+// resources when the LLMInferenceService is deleted.
+// +kubebuilder:validation:Enum=Delete;Retain
+type CheckpointDeletionPolicy string
+
+const (
+	// CheckpointDeletionPolicyDelete deletes the SnapshotJob and PodSnapshot with the service.
+	CheckpointDeletionPolicyDelete CheckpointDeletionPolicy = "Delete"
+	// CheckpointDeletionPolicyRetain keeps the PodSnapshot after the service is deleted.
+	CheckpointDeletionPolicyRetain CheckpointDeletionPolicy = "Retain"
+)
+
+// CheckpointSpec configures checkpoint/restore of an engine workload.
+//
+// The controller captures one fully initialized engine pod with a Snapshot
+// SnapshotJob, and later pods restore that process instead of loading the model.
+// Requires the Checkpoint feature gate and an installed NVIDIA Snapshot operator;
+// without the Snapshot CRDs the workload starts cold and the CheckpointReady
+// condition reports SnapshotAPIUnavailable.
+//
+// Supported on single-node workloads (one or more GPUs on one node) only. The
+// restore node must have the same GPU model and driver version as the capture
+// node. Automatic capture needs a vLLM engine serving plain HTTP: Snapshot waits
+// for its /health endpoint before checkpointing.
+// Snapshots are stored in the Snapshot installation's default SnapshotStore.
+// A failed capture is not retried; change the engine configuration or delete the
+// failed SnapshotJob to capture again.
+type CheckpointSpec struct {
+	// Enabled turns on checkpoint/restore for this workload.
+	Enabled bool `json:"enabled"`
+
+	// StartupPolicy controls when serving replicas start relative to capture.
+	// Defaults to Immediate.
+	// +optional
+	StartupPolicy CheckpointStartupPolicy `json:"startupPolicy,omitempty"`
+
+	// SnapshotRef restores from an existing PodSnapshot in the same namespace
+	// instead of capturing. The snapshot must be Ready and compatible with this
+	// workload's engine configuration. It is never deleted by the controller.
+	// +optional
+	SnapshotRef *corev1.LocalObjectReference `json:"snapshotRef,omitempty"`
+
+	// DeletionPolicy controls whether controller-created capture resources are
+	// deleted with the service. Whether snapshot data survives a PodSnapshot
+	// deletion is decided by the SnapshotStore's reclaimPolicy. Defaults to Delete.
+	// +optional
+	DeletionPolicy CheckpointDeletionPolicy `json:"deletionPolicy,omitempty"`
+
+	// TargetContainerName is the container to checkpoint and restore.
+	// Defaults to "main".
+	// +optional
+	TargetContainerName string `json:"targetContainerName,omitempty"`
+
+	// CaptureTimeout bounds the capture pod, including model download and engine
+	// startup. Unset means no deadline. Not allowed with snapshotRef.
+	// +optional
+	CaptureTimeout *metav1.Duration `json:"captureTimeout,omitempty"`
+
+	// CheckpointRetryLimit is how many extra attempts the Snapshot agent makes to
+	// checkpoint the running capture pod; 0 means a single attempt. Unset uses the
+	// agent's cluster-wide default. Not allowed with snapshotRef.
+	// Takes effect only with an NVIDIA Snapshot release that supports
+	// per-checkpoint retry limits (after v0.3.2); earlier releases ignore it.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=10
+	CheckpointRetryLimit *int32 `json:"checkpointRetryLimit,omitempty"`
 }
 
 // KVCacheOffloadingSpec configures KV cache offloading via vLLM's OffloadingConnector.
@@ -821,6 +909,31 @@ type LLMInferenceServiceStatus struct {
 	// Nil when routing is not configured or the service is stopped.
 	// +optional
 	Router *RouterStatus `json:"router,omitempty"`
+
+	// Checkpoints records the snapshot each workload restores from.
+	// Nil when checkpointing is not enabled.
+	// +optional
+	Checkpoints *CheckpointsStatus `json:"checkpoints,omitempty"`
+}
+
+// CheckpointsStatus records the snapshot used by each workload role.
+type CheckpointsStatus struct {
+	// Main is the snapshot for the main (decode) workload.
+	// +optional
+	Main *CheckpointStatus `json:"main,omitempty"`
+	// Prefill is the snapshot for the prefill workload.
+	// +optional
+	Prefill *CheckpointStatus `json:"prefill,omitempty"`
+}
+
+// CheckpointStatus identifies the snapshot a workload restores from.
+type CheckpointStatus struct {
+	// PodSnapshotName is the PodSnapshot in the service's namespace.
+	// +optional
+	PodSnapshotName string `json:"podSnapshotName,omitempty"`
+	// CompatibilityHash identifies the engine configuration the snapshot was captured from.
+	// +optional
+	CompatibilityHash string `json:"compatibilityHash,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
